@@ -16,7 +16,7 @@ function token(){let s=String(Date.now()+8*3600000)+'.'+crypto.randomBytes(16).t
 function auth(req){let a=String(req.headers.authorization||'').replace(/^Bearer /i,'').split('.');return a.length===3&&Number(a[0])>Date.now()&&safeEq(a[2],sign(a.slice(0,2).join('.')))}
 let attempts=new Map(), limits=new Map();function limit(map,k,max,ms){let x=map.get(k);if(!x||Date.now()-x.time>ms)x={time:Date.now(),n:0};map.set(k,x);return ++x.n<=max}
 setInterval(()=>{attempts.clear();limits.clear()},600000).unref();
-let socket,qr=null,ready=false,connection='Iniciando',reconnecting=false;const normJid=j=>baileys.jidNormalizedUser(j||'');const phone=j=>normJid(j).split('@')[0];const jid=n=>String(n).includes('@')?String(n):String(n)+'@s.whatsapp.net';
+let socket,qr=null,ready=false,connection='Iniciando',reconnecting=false,reconnectTimer=null,shuttingDown=false;const normJid=j=>baileys.jidNormalizedUser(j||'');const phone=j=>normJid(j).split('@')[0];const jid=n=>String(n).includes('@')?String(n):String(n)+'@s.whatsapp.net';
 app.get('/health',(req,res)=>res.json({ok:true,whatsapp:ready}));
 app.get('/api/catalog',async(req,res)=>{try{res.json(await store.tx(s=>action(s,{action:'get'})))}catch(e){res.status(503).json({error:'Catálogo temporalmente no disponible'})}});
 app.post('/api/catalog',async(req,res)=>{try{const b=req.body||{};if(b.action==='login'){if(!limit(attempts,req.ip,10,600000))return res.status(429).json({error:'Espera antes de volver a intentar.'});if(!safeEq(b.password||'',password))return res.status(401).json({error:'Contraseña incorrecta'});return res.json({...await store.tx(s=>action(s,{action:'dashboard'},true)),token:token()})}const isAdmin=auth(req);if(b.action==='checkout'&&!limit(limits,req.ip,12,600000))return res.status(429).json({error:'Demasiadas solicitudes. Intenta en unos minutos.'});res.json(await store.tx(s=>action(s,b,isAdmin)))}catch(e){res.status(e.status||503).json({error:e.status?e.message:'Operación temporalmente no disponible'})}});
@@ -33,6 +33,70 @@ async function inbound(msg){const remote=msg.key.remoteJid;if(!remote||remote.en
 let media=null,hash=null,ocr=null,extracted=null;if(role==='customer'&&m.imageMessage){try{const bytes=await downloadMediaMessage(msg,'buffer',{}, {logger:pino({level:'silent'}),reuploadRequest:socket.updateMediaMessage});if(bytes.length>3*1024*1024)throw Error('Imagen demasiado grande');const mime=m.imageMessage.mimetype==='image/png'?'image/png':'image/jpeg';media='data:'+mime+';base64,'+bytes.toString('base64');hash=crypto.createHash('sha256').update(bytes).digest('hex');ocr=await vision(media)}catch{await socket.sendMessage(remote,{text:'No pude leer la imagen. Reenvíala como una foto de menos de 3 MB.'});return}}else if(role==='customer'&&t)extracted=await interpretCustomer(t,state,{key:process.env.GROQ_API_KEY||'',model:process.env.GROQ_MODEL||'openai/gpt-oss-120b'});
 await store.tx(s=>{if(s.seen[msg.key.id])return;s.seen[msg.key.id]=Date.now();for(const [k,v] of Object.entries(s.seen))if(v<Date.now()-7*86400000)delete s.seen[k];expire(s);if(role!=='customer'){let r=command(s,remote,t,role);if(r)s.outbox.push({id:crypto.randomUUID().replace(/-/g,'').slice(0,12).toUpperCase(),to:remote,text:r,created:Date.now(),attempts:0})}else if(media)receipt(s,remote,media,hash,ocr);else if(t)customerTurn(s,remote,t,{...(extracted||{}),contact:((msg.key.senderPn||msg.key.participantPn||remote).endsWith('@s.whatsapp.net')&&/^51\d{9}$/.test(sender))?sender:undefined})});
 }
-async function connect(){if(reconnecting)return;reconnecting=true;try{const {state,save}=await authState();const {version}=await fetchLatestBaileysVersion();socket=makeSocket({version,auth:state,logger:pino({level:'silent'}),browser:['Coco Ricco','Chrome','2.0.0']});socket.ev.on('creds.update',()=>save().catch(e=>console.error('Credenciales:',e.message)));socket.ev.on('connection.update',async u=>{if(u.qr){qr=await QRCode.toDataURL(u.qr);connection='Escanea QR';ready=false}if(u.connection==='open'){ready=true;qr=null;connection='Conectado';if(phone(socket.user.id)!==OFFICIAL)connection='Conectado: verifica que sea el número oficial'}if(u.connection==='close'){ready=false;qr=null;connection='Desconectado';if(u.lastDisconnect?.error?.output?.statusCode===DisconnectReason.loggedOut)await store.auth.clear();setTimeout(connect,5000)}});socket.ev.on('messages.upsert',e=>{if(e.type==='notify')for(const m of e.messages)enqueue(m.key.remoteJid,()=>inbound(m))})}catch(e){connection='Error de conexión';console.error(e.message);setTimeout(connect,10000)}finally{reconnecting=false}}
-let sending=false;setInterval(async()=>{if(sending)return;sending=true;try{await store.tx(s=>{expire(s);const now=new Date();const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);const hour=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Lima',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);if(hour>=s.settings.reportTime&&s.lastReport!==day){s.lastReport=day;s.outbox.push({id:crypto.randomUUID().slice(0,12),to:s.settings.owner,text:command(s,s.settings.owner,'/reporte','owner'),created:Date.now(),attempts:0})}});if(!ready)return;let e=await store.tx(s=>s.outbox.find(x=>!x.sent&&(!x.nextAttempt||x.nextAttempt<=Date.now())));if(!e)return;let target=jid(e.to);try{await socket.sendMessage(target,e.media?{image:Buffer.from(e.media.split(',')[1],'base64'),caption:e.text}:{text:e.text},{messageId:'CR'+e.id});await store.tx(s=>{let x=s.outbox.find(x=>x.id===e.id);if(x){x.sent=Date.now();delete x.media}s.outbox=s.outbox.filter(x=>!x.sent||x.sent>Date.now()-7*86400000)})}catch(err){await store.tx(s=>{let x=s.outbox.find(x=>x.id===e.id);if(x){x.attempts++;x.nextAttempt=Date.now()+Math.min(300000,5000*x.attempts)}})}}catch(e){console.error('Cola:',e.message)}finally{sending=false}},3000).unref();
-app.listen(process.env.PORT||3005,'0.0.0.0',()=>console.log('Coco Ricco V2 disponible'));if(process.env.DISABLE_WHATSAPP!=='1')connect();
+// A failed Baileys message-retry request must not take the HTTP service offline.
+function isBaileysRetryFailure(error){
+ const stack=String(error?.stack||'');
+ return stack.includes('@whiskeysockets/baileys')&&stack.includes('messages-recv')&&
+  (/sendRetryRequest|sendPeerDataOperationMessage/.test(stack));
+}
+process.on('unhandledRejection',reason=>{
+ if(isBaileysRetryFailure(reason)){
+  console.warn('WhatsApp: no se pudo recuperar un mensaje; servicio disponible.');
+  return;
+ }
+ // Unexpected failures remain fatal so Render can restart the service.
+ console.error('Error no controlado:',reason?.message||String(reason));
+ process.exit(1);
+});
+function scheduleReconnect(delay=5000){
+ if(shuttingDown||reconnectTimer)return;
+ reconnectTimer=setTimeout(()=>{reconnectTimer=null;void connect()},delay);
+}
+async function connect(){
+ if(reconnecting||shuttingDown)return;
+ reconnecting=true;
+ try{
+  const {state,save}=await authState();
+  const {version}=await fetchLatestBaileysVersion();
+  if(shuttingDown)return;
+  const current=makeSocket({version,auth:state,logger:pino({level:'silent'}),browser:['Coco Ricco','Chrome','2.0.0']});
+  socket=current;
+  current.ev.on('creds.update',()=>{if(current===socket&&!shuttingDown)save().catch(e=>console.error('Credenciales:',e.message))});
+  current.ev.on('connection.update',u=>{
+   void (async()=>{
+    if(current!==socket||shuttingDown)return;
+    if(u.qr){qr=await QRCode.toDataURL(u.qr);if(current!==socket||shuttingDown)return;connection='Escanea QR';ready=false}
+    if(u.connection==='open'){
+     ready=true;qr=null;connection='Conectado';
+     if(phone(current.user?.id)!==OFFICIAL)connection='Conectado: verifica que sea el número oficial';
+     console.log('WhatsApp conectado');
+    }
+    if(u.connection==='close'){
+     ready=false;qr=null;connection='Desconectado';
+     try{
+      if(u.lastDisconnect?.error?.output?.statusCode===DisconnectReason.loggedOut)await store.auth.clear();
+     }finally{scheduleReconnect()}
+    }
+   })().catch(e=>console.error('Actualización de WhatsApp:',e.message));
+  });
+  current.ev.on('messages.upsert',e=>{
+   if(current===socket&&!shuttingDown&&e.type==='notify')for(const m of e.messages)enqueue(m.key.remoteJid,()=>inbound(m));
+  });
+ }catch(e){
+  ready=false;connection='Error de conexión';console.error('Conexión de WhatsApp:',e.message);scheduleReconnect(10000);
+ }finally{reconnecting=false}
+}
+
+let sending=false;setInterval(async()=>{if(sending||shuttingDown)return;sending=true;try{await store.tx(s=>{expire(s);const now=new Date();const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);const hour=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Lima',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);if(hour>=s.settings.reportTime&&s.lastReport!==day){s.lastReport=day;s.outbox.push({id:crypto.randomUUID().slice(0,12),to:s.settings.owner,text:command(s,s.settings.owner,'/reporte','owner'),created:Date.now(),attempts:0})}});if(!ready)return;let e=await store.tx(s=>s.outbox.find(x=>!x.sent&&(!x.nextAttempt||x.nextAttempt<=Date.now())));if(!e)return;let target=jid(e.to);try{await socket.sendMessage(target,e.media?{image:Buffer.from(e.media.split(',')[1],'base64'),caption:e.text}:{text:e.text},{messageId:'CR'+e.id});await store.tx(s=>{let x=s.outbox.find(x=>x.id===e.id);if(x){x.sent=Date.now();delete x.media}s.outbox=s.outbox.filter(x=>!x.sent||x.sent>Date.now()-7*86400000)})}catch(err){await store.tx(s=>{let x=s.outbox.find(x=>x.id===e.id);if(x){x.attempts++;x.nextAttempt=Date.now()+Math.min(300000,5000*x.attempts)}})}}catch(e){console.error('Cola:',e.message)}finally{sending=false}},3000).unref();
+const httpServer=app.listen(process.env.PORT||3005,'0.0.0.0',()=>console.log('Coco Ricco V2 disponible'));
+if(process.env.DISABLE_WHATSAPP!=='1')void connect();
+function shutdown(){
+ if(shuttingDown)return;
+ shuttingDown=true;ready=false;clearTimeout(reconnectTimer);
+ // Close only the socket, never log out or delete the stored WhatsApp session.
+ try{socket?.end?.(undefined)}catch(e){console.warn('Cierre de WhatsApp:',e.message)}
+ httpServer.close(()=>{store.close().then(()=>process.exit(0)).catch(()=>process.exit(1))});
+ setTimeout(()=>process.exit(0),8000).unref();
+}
+process.once('SIGTERM',shutdown);
+process.once('SIGINT',shutdown);
