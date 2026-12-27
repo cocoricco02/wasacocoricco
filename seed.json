@@ -1,0 +1,336 @@
+{
+  "products": [
+    {
+      "id": "fresas-vaso-12oz",
+      "name": "Fresas con Crema — 12 oz Mega",
+      "category": "fresas",
+      "sizeDetail": "12 oz • 4 Toppings + 3 Jarabes",
+      "description": "Tamaño supremo con abundante fresa seleccionada, crema de autor y combinación gigante de toppings.",
+      "price": 12,
+      "image": "/assets/fresas-real-12oz.jpg",
+      "badge": "👑 12 oz Mega",
+      "inStock": false,
+      "maxToppings": 4,
+      "maxSyrups": 3,
+      "toppings": [
+        "Chinchin",
+        "Chocobombas",
+        "Gomitas en Aro",
+        "Gomitas Osito",
+        "Gomitas Gusanito",
+        "Gomitas en Cono",
+        "Grajeas",
+        "Chispas chocolate negro",
+        "Chispas chocolate blanco",
+        "Coco rayado",
+        "Maní tostado",
+        "Mini bombom",
+        "Gomitas de perita",
+        "Gomitas ácidas",
+        "Galleta de Oreo",
+        "Galleta Doña Pepa",
+        "Casino menta"
+      ],
+      "stock": null,
+      "syrups": [
+        "Fudge Casero Artesanal",
+        "Leche Condensada Cremosa",
+        "Chantilly de la Casa",
+        "Jalea de Fresa Natural"
+      ]
+    },
+    {
+      "id": "fresas-vaso-10oz",
+      "name": "Fresas con Crema — 10 oz Especial",
+      "category": "fresas",
+      "sizeDetail": "10 oz • 4 Toppings + 3 Jarabes",
+      "description": "Doble capa de fresas frescas con abundante crema batida de la casa. Incluye 4 toppings y 3 jarabes.",
+      "price": 10,
+      "image": "/assets/fresas-real-10oz.jpg",
+      "badge": "🔥 10 oz",
+      "inStock": false,
+      "maxToppings": 4,
+      "maxSyrups": 3,
+      "toppings": [
+        "Chinchin",
+        "Chocobombas",
+        "Gomitas en Aro",
+        "Gomitas Osito",
+        "Gomitas Gusanito",
+        "Gomitas en Cono",
+        "Grajeas",
+        "Chispas chocolate negro",
+        "Chispas chocolate blanco",
+        "Coco rayado",
+        "Maní tostado",
+        "Mini bombom",
+        "Gomitas de perita",
+        "Gomitas ácidas",
+        "Galleta de Oreo",
+        "Galleta Doña Pepa",
+        "Casino menta"
+      ],
+      "stock": null,
+      "syrups": [
+        "Fudge Casero Artesanal",
+        "Leche Condensada Cremosa",
+        "Chantilly de la Casa",
+        "Jalea de Fresa Natural"
+      ]
+    },
+    {
+      "id": "fresas-vaso-8oz",
+      "name": "Fresas con Crema — 8 oz Mediano",
+      "category": "fresas",
+      "sizeDetail": "8 oz • 2 Toppings + 2 Jarabes",
+      "description": "La porción perfecta de fresas dulces con crema artesanal. Incluye 2 toppings y 2 jarabes a tu elección.",
+      "price": 8,
+      "image": "/assets/fresas-real-8oz.jpg",
+      "badge": "⭐ Más Pedido",
+      "inStock": false,
+      "maxToppings": 2,
+      "maxSyrups": 2,
+      "toppings": [
+        "Chinchin",
+        "Chocobombas",
+        "Gomitas en Aro",
+        "Gomitas Osito",
+        "Gomitas Gusanito",
+        "Gomitas en Cono",
+        "Grajeas",
+        "Chispas chocolate negro",
+        "Chispas chocolate blanco",
+        "Coco rayado",
+        "Maní tostado",
+        "Mini bombom",
+        "Gomitas de perita",
+        "Gomitas ácidas",
+        "Galleta de Oreo",
+        "Galleta Doña Pepa",
+        "Casino menta"
+      ],
+      "stock": null,
+      "syrups": [
+        "Fudge Casero Artesanal",
+        "Leche Condensada Cremosa",
+        "Chantilly de la Casa",
+        "Jalea de Fresa Natural"
+      ]
+    },
+    {
+      "id": "fresas-vaso-5oz",
+      "name": "Fresas con Crema — 5 oz Personal",
+      "category": "fresas",
+      "sizeDetail": "5 oz • Vaso Personal",
+      "description": "Fresas frescas del día con crema artesanal batida, chispas y jalea dulce.",
+      "price": 5,
+      "image": "/assets/fresas-real-5oz.jpg",
+      "badge": "🍓 5 oz",
+      "inStock": false,
+      "maxToppings": 1,
+      "maxSyrups": 1,
+      "toppings": [
+        "Chispas de Chocolate"
+      ],
+      "stock": null,
+      "syrups": [
+        "Fudge Casero Artesanal",
+        "Leche Condensada Cremosa",
+        "Chantilly de la Casa",
+        "Jalea de Fresa Natural"
+      ]
+    },
+    {
+      "id": "helado-coco-natural-bowl",
+      "name": "Helado en Tazón de Coco Natural",
+      "category": "coco_bowl",
+      "sizeDetail": "Servido en coco 100% natural",
+      "description": "Helado artesanal ultra cremoso servido directamente en cáscara real de coco con topping a elección.",
+      "price": 12,
+      "image": "/assets/coco-natural-real.jpg",
+      "badge": "🥥 100% Coco Real",
+      "inStock": false,
+      "maxToppings": 2,
+      "maxSyrups": 2,
+      "toppings": [
+        "Coco Rallado",
+        "Maní Tostado"
+      ],
+      "stock": null,
+      "syrups": [
+        "Fudge Casero Artesanal",
+        "Leche Condensada Cremosa",
+        "Chantilly de la Casa",
+        "Jalea de Fresa Natural"
+      ]
+    },
+    {
+      "id": "helado-coco-maracuya-bowl",
+      "name": "Helado en Coco + Maracuyá",
+      "category": "coco_bowl",
+      "sizeDetail": "Servido en coco natural",
+      "description": "Helado artesanal en coco bañado con jalea y semillas naturales de maracuyá agridulce.",
+      "price": 12,
+      "image": "/assets/coco-maracuya-real.jpg",
+      "badge": "🔥 Tropical",
+      "inStock": false,
+      "maxToppings": 2,
+      "maxSyrups": 2,
+      "toppings": [
+        "Coco Rallado"
+      ],
+      "stock": null,
+      "syrups": [
+        "Fudge Casero Artesanal",
+        "Leche Condensada Cremosa",
+        "Chantilly de la Casa",
+        "Jalea de Fresa Natural"
+      ]
+    },
+    {
+      "id": "paleta-fudge-artesanal",
+      "name": "Paleta Rellena de Fudge",
+      "category": "paletas",
+      "sizeDetail": "Centro de Fudge Casero",
+      "description": "Helado cremoso con centro fluido de fudge de chocolate oscuro casero.",
+      "price": 6,
+      "image": "/assets/paleta-fudge-real.jpg",
+      "badge": "🍫 Fudge",
+      "inStock": false,
+      "nestleOption": false,
+      "toppings": [
+        "Centro de Fudge Casero"
+      ],
+      "stock": null,
+      "syrups": []
+    },
+    {
+      "id": "paleta-oreo-nestle",
+      "name": "Paleta de Oreo",
+      "category": "paletas",
+      "sizeDetail": "Con o Sin Leche Nestlé",
+      "description": "Helado cremoso con trozos de galleta Oreo original y opción de relleno Nestlé.",
+      "price": 6,
+      "image": "/assets/paleta-oreo-real.jpg",
+      "badge": "🍪 Oreo",
+      "inStock": false,
+      "nestleOption": true,
+      "toppings": [
+        "Con Leche Nestlé",
+        "Sin Leche Nestlé (Pura Fruta)"
+      ],
+      "stock": null,
+      "syrups": []
+    },
+    {
+      "id": "paleta-coco-nestle",
+      "name": "Paleta de Coco",
+      "category": "paletas",
+      "sizeDetail": "Con o Sin Leche Nestlé",
+      "description": "Paleta de coco natural. Disponible rellena con leche Nestlé adentro o pura fruta sin leche.",
+      "price": 6,
+      "image": "/assets/paleta-coco-real.jpg",
+      "badge": "🥥 Coco",
+      "inStock": false,
+      "nestleOption": true,
+      "toppings": [
+        "Con Leche Nestlé",
+        "Sin Leche Nestlé"
+      ],
+      "stock": null,
+      "syrups": []
+    },
+    {
+      "id": "paleta-arandano-nestle",
+      "name": "Paleta de Arándano",
+      "category": "paletas",
+      "sizeDetail": "Con o Sin Leche Nestlé",
+      "description": "Paleta artesanal de arándanos frescos con corazón de leche Nestlé adentro o 100% fruta.",
+      "price": 6,
+      "image": "/assets/paleta-arandano-real.jpg",
+      "badge": "🫐 Arándano",
+      "inStock": false,
+      "nestleOption": true,
+      "toppings": [
+        "Con Leche Nestlé",
+        "Sin Leche Nestlé"
+      ],
+      "stock": null,
+      "syrups": []
+    },
+    {
+      "id": "paleta-lucuma-nestle",
+      "name": "Paleta de Lúcuma",
+      "category": "paletas",
+      "sizeDetail": "Con o Sin Leche Nestlé",
+      "description": "Pura lúcuma de seda en paleta cremosa. Disponible rellena con leche Nestlé o sin leche.",
+      "price": 6,
+      "image": "/assets/paleta-lucuma-real.jpg",
+      "badge": "✨ Lúcuma",
+      "inStock": false,
+      "nestleOption": true,
+      "toppings": [
+        "Con Leche Nestlé",
+        "Sin Leche Nestlé"
+      ],
+      "stock": null,
+      "syrups": []
+    },
+    {
+      "id": "paleta-tropical-mango-aguaje",
+      "name": "Helado de Mango",
+      "category": "paletas",
+      "sizeDetail": "100% Pulpa de Mango Natural",
+      "description": "Paleta artesanal refrescante elaborada con pulpa 100% natural de mango de selección.",
+      "price": 6,
+      "image": "/assets/paleta-mango-real.jpg",
+      "badge": "🥭 Mango Natural",
+      "inStock": false,
+      "nestleOption": false,
+      "toppings": [
+        "Pulpa 100% Natural"
+      ],
+      "stock": null,
+      "syrups": []
+    }
+  ],
+  "syrups": [
+    "Fudge Casero Artesanal",
+    "Leche Condensada Cremosa",
+    "Chantilly de la Casa",
+    "Jalea de Fresa Natural"
+  ],
+  "toppings": [
+    "Chinchin",
+    "Chocobombas",
+    "Gomitas en Aro",
+    "Gomitas Osito",
+    "Gomitas Gusanito",
+    "Gomitas en Cono",
+    "Grajeas",
+    "Chispas chocolate negro",
+    "Chispas chocolate blanco",
+    "Coco rayado",
+    "Maní tostado",
+    "Mini bombom",
+    "Gomitas de perita",
+    "Gomitas ácidas",
+    "Galleta de Oreo",
+    "Galleta Doña Pepa",
+    "Casino menta"
+  ],
+  "categories": [
+    {
+      "id": "fresas",
+      "label": "🍓 Fresas con Crema"
+    },
+    {
+      "id": "coco_bowl",
+      "label": "🥥 Helados en Coco"
+    },
+    {
+      "id": "paletas",
+      "label": "🍧 Paletas Artesanales"
+    }
+  ]
+}

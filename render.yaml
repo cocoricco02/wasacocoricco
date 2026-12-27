@@ -1,16 +1,19 @@
 services:
   - type: web
-    name: cocoricco-whatsapp-bot
-    env: node
+    name: wasacocoricco
+    runtime: node
     plan: free
-    buildCommand: npm install
-    startCommand: node server.js
+    buildCommand: GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.https://github.com/.insteadOf GIT_CONFIG_VALUE_0=ssh://git@github.com/ npm install
+    startCommand: npm start
+    healthCheckPath: /health
     envVars:
-      - key: PORT
-        value: 3005
-      - key: NODE_ENV
-        value: production
-    disk:
-      name: auth-data
-      mountPath: /app/auth_info_baileys
-      sizeGB: 1
+      - key: DATABASE_URL
+        sync: false
+      - key: ADMIN_PASSWORD
+        sync: false
+      - key: SESSION_SECRET
+        generateValue: true
+      - key: AUTH_ENCRYPTION_KEY
+        generateValue: true
+      - key: GROQ_API_KEY
+        sync: false
