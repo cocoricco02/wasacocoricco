@@ -19,7 +19,7 @@ setInterval(()=>{attempts.clear();limits.clear()},600000).unref();
 let socket,qr=null,ready=false,connection='Iniciando',reconnecting=false,reconnectTimer=null,shuttingDown=false;const normJid=j=>baileys.jidNormalizedUser(j||'');const phone=j=>normJid(j).split('@')[0];const jid=n=>String(n).includes('@')?String(n):String(n)+'@s.whatsapp.net';
 app.get('/health',(req,res)=>res.json({ok:true,whatsapp:ready}));
 app.get('/api/catalog',async(req,res)=>{try{res.json(await store.tx(s=>action(s,{action:'get'})))}catch(e){res.status(503).json({error:'Catálogo temporalmente no disponible'})}});
-app.post('/api/catalog',async(req,res)=>{try{const b=req.body||{};if(b.action==='login'){if(!limit(attempts,req.ip,10,600000))return res.status(429).json({error:'Espera antes de volver a intentar.'});if(!safeEq(b.password||'',password))return res.status(401).json({error:'Contraseña incorrecta'});return res.json({...await store.tx(s=>action(s,{action:'dashboard'},true)),token:token()})}const isAdmin=auth(req);if(b.action==='checkout'&&!limit(limits,req.ip,12,600000))return res.status(429).json({error:'Demasiadas solicitudes. Intenta en unos minutos.'});res.json(await store.tx(s=>action(s,b,isAdmin)))}catch(e){res.status(e.status||503).json({error:e.status?e.message:'Operación temporalmente no disponible'})}});
+app.post('/api/catalog',async(req,res)=>{try{const b=req.body||{};if(b.action==='login'){if(!limit(attempts,req.ip,10,600000))return res.status(429).json({error:'Espera antes de volver a intentar.'});if(!safeEq(b.password||'',password))return res.status(401).json({error:'Contraseña incorrecta'});return res.json({...await store.tx(s=>action(s,{action:'dashboard'},true)),token:token()})}const isAdmin=auth(req);if(b.action==='checkout'&&!limit(limits,req.ip,12,600000))return res.status(429).json({error:'Demasiadas solicitudes. Intenta en unos minutos.'});res.json(await store.tx(s=>action(s,b,isAdmin)));wakeOutbox()}catch(e){res.status(e.status||503).json({error:e.status?e.message:'Operación temporalmente no disponible'})}});
 app.get('/api/status',(req,res)=>{if(!auth(req))return res.status(401).json({error:'Acceso administrativo requerido'});res.json({status:connection,qrCode:qr,isReady:ready,connectedNumber:ready?phone(socket?.user?.id):null})});
 app.get('/api/pedidos',async(req,res)=>{if(!auth(req))return res.status(401).json({error:'Acceso administrativo requerido'});res.json(await store.tx(s=>Object.values(s.orders)))});
 app.use(express.static(new URL('./public',import.meta.url).pathname));
@@ -32,6 +32,7 @@ function enqueue(k,fn){const old=chains.get(k)||Promise.resolve();let p=old.catc
 async function inbound(msg){const remote=msg.key.remoteJid;if(!remote||remote.endsWith('@g.us')||remote==='status@broadcast'||!msg.message)return;let m=msg.message.ephemeralMessage?.message||msg.message;let t=m.conversation||m.extendedTextMessage?.text||m.imageMessage?.caption||'';let ownJids=[socket.user?.id,socket.user?.lid,socket.authState?.creds?.me?.id,socket.authState?.creds?.me?.lid].filter(Boolean).map(normJid);let self=msg.key.fromMe&&[remote,msg.key.remoteJidAlt].filter(Boolean).map(normJid).some(x=>ownJids.includes(x));if(msg.key.fromMe&&!(self&&t.startsWith('/')))return;const senderJid=msg.key.senderPn||msg.key.participantPn||msg.key.remoteJidAlt||remote;const sender=/@s\.whatsapp\.net$/.test(senderJid)?phone(senderJid):/^51\d{9}$/.test(senderJid)?senderJid:'';const state=await store.tx(s=>({settings:s.settings,context:s.chats[remote],products:view(s).catalog.products,seen:!!s.seen[msg.key.id]}));if(state.seen)return;let role=self||sender&&sender===state.settings.owner?'owner':sender&&sender===state.settings.courier?'courier':'customer';if(role==='owner'&&!t.startsWith('/'))return;
 let media=null,hash=null,ocr=null,extracted=null;if(role==='customer'&&m.imageMessage){try{const bytes=await downloadMediaMessage(msg,'buffer',{}, {logger:pino({level:'silent'}),reuploadRequest:socket.updateMediaMessage});if(bytes.length>3*1024*1024)throw Error('Imagen demasiado grande');const mime=m.imageMessage.mimetype==='image/png'?'image/png':'image/jpeg';media='data:'+mime+';base64,'+bytes.toString('base64');hash=crypto.createHash('sha256').update(bytes).digest('hex');ocr=await vision(media)}catch{await socket.sendMessage(remote,{text:'No pude leer la imagen. Reenvíala como una foto de menos de 3 MB.'});return}}else if(role==='customer'&&t)extracted=await interpretCustomer(t,state,{key:process.env.GROQ_API_KEY||'',model:process.env.GROQ_MODEL||'openai/gpt-oss-120b'});
 await store.tx(s=>{if(s.seen[msg.key.id])return;s.seen[msg.key.id]=Date.now();for(const [k,v] of Object.entries(s.seen))if(v<Date.now()-7*86400000)delete s.seen[k];expire(s);if(role!=='customer'){let r=command(s,remote,t,role);if(r)s.outbox.push({id:crypto.randomUUID().replace(/-/g,'').slice(0,12).toUpperCase(),to:remote,text:r,created:Date.now(),attempts:0})}else if(media)receipt(s,remote,media,hash,ocr);else if(t)customerTurn(s,remote,t,{...(extracted||{}),contact:(/^51\d{9}$/.test(sender))?sender:undefined})});
+ wakeOutbox();
 }
 // A failed Baileys message-retry request must not take the HTTP service offline.
 function isBaileysRetryFailure(error){
@@ -69,7 +70,7 @@ async function connect(){
     if(u.connection==='open'){
      ready=true;qr=null;connection='Conectado';
      if(phone(current.user?.id)!==OFFICIAL)connection='Conectado: verifica que sea el número oficial';
-     console.log('WhatsApp conectado');
+     console.log('WhatsApp conectado');wakeOutbox();
     }
     if(u.connection==='close'){
      ready=false;qr=null;connection='Desconectado';
@@ -79,7 +80,7 @@ async function connect(){
     }
    })().catch(e=>console.error('Actualización de WhatsApp:',e.message));
   });
-  current.ev.on('messages.update',updates=>{if(current!==socket||shuttingDown)return;void store.tx(s=>{for(const u of updates)if(u.key?.fromMe)acknowledgeDelivery(s,u.key.id,u.update?.status)}).catch(e=>console.error('Recepción de reparto:',e.message))});
+  current.ev.on('messages.update',updates=>{if(current!==socket||shuttingDown)return;void store.tx(s=>{for(const u of updates)if(u.key?.fromMe)acknowledgeDelivery(s,u.key.id,u.update?.status)}).then(wakeOutbox).catch(e=>console.error('Recepción de reparto:',e.message))});
   current.ev.on('messages.upsert',e=>{
    if(current===socket&&!shuttingDown&&e.type==='notify')for(const m of e.messages)enqueue(m.key.remoteJid,()=>inbound(m));
   });
@@ -88,7 +89,37 @@ async function connect(){
  }finally{reconnecting=false}
 }
 
-let sending=false;setInterval(async()=>{if(sending||shuttingDown)return;sending=true;try{await store.tx(s=>{expire(s);const now=new Date();const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);const hour=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Lima',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);if(hour>=s.settings.reportTime&&s.lastReport!==day){s.lastReport=day;s.outbox.push({id:crypto.randomUUID().slice(0,12),to:s.settings.owner,text:command(s,s.settings.owner,'/reporte','owner'),created:Date.now(),attempts:0})}});if(!ready)return;let e=await store.tx(s=>claimOutbox(s));if(!e)return;let current=socket,target=jid(e.to);try{if(e.deliveryOrder){if(phone(current.user?.id)===e.to){await store.tx(s=>completeOutbox(s,e,false,Date.now(),true));return}const matches=await current.onWhatsApp(e.to);const match=matches?.find(m=>m.exists);if(!match){await store.tx(s=>completeOutbox(s,e,false,Date.now(),true));return}target=match.jid||target;}const result=await current.sendMessage(target,e.media?{image:Buffer.from(e.media.split(',')[1],'base64'),caption:e.text}:{text:e.text},{messageId:'CR'+e.id});if(!result?.key?.id)throw new Error('WhatsApp no confirmó la solicitud');await store.tx(s=>{completeOutbox(s,e,true);s.outbox=s.outbox.filter(x=>!x.sent||x.sent>Date.now()-7*86400000)})}catch(err){await store.tx(s=>completeOutbox(s,e,false));console.warn('No se pudo enviar un mensaje:',err.message)}}catch(e){console.error('Cola:',e.message)}finally{sending=false}},3000).unref();
+let sending=false,wakePending=false;
+function wakeOutbox(){
+ if(shuttingDown||!ready)return;
+ wakePending=true;
+ if(!sending)queueMicrotask(()=>void pumpOutbox());
+}
+async function pumpOutbox(){
+ if(sending||shuttingDown||!ready)return;
+ sending=true;wakePending=false;
+ try{
+  for(let i=0;i<8&&ready&&!shuttingDown;i++){
+   const e=await store.tx(s=>claimOutbox(s));if(!e)break;
+   const current=socket,target=jid(e.to);
+   try{
+    if(e.deliveryOrder&&(!/^519\d{8}$/.test(e.to)||phone(current.user?.id)===e.to)){
+     await store.tx(s=>completeOutbox(s,e,false,Date.now(),true));continue;
+    }
+    // Send directly to the configured, validated WhatsApp number. A preliminary
+    // onWhatsApp lookup may return no result even for valid numbers.
+    const result=await current.sendMessage(target,e.media?{image:Buffer.from(e.media.split(',')[1],'base64'),caption:e.text}:{text:e.text},{messageId:'CR'+e.id});
+    if(!result?.key?.id)throw new Error('WhatsApp no confirmó la solicitud');
+    await store.tx(s=>{completeOutbox(s,e,true);s.outbox=s.outbox.filter(x=>!x.sent||x.sent>Date.now()-7*86400000)});
+   }catch(err){await store.tx(s=>completeOutbox(s,e,false));console.warn('No se pudo enviar un mensaje:',err.message)}
+  }
+ }catch(e){console.error('Cola:',e.message)}finally{sending=false;if(wakePending)wakeOutbox()}
+}
+let maintaining=false;
+setInterval(async()=>{
+ if(maintaining||shuttingDown)return;maintaining=true;
+ try{await store.tx(s=>{expire(s);const now=new Date();const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);const hour=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Lima',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);if(hour>=s.settings.reportTime&&s.lastReport!==day){s.lastReport=day;s.outbox.push({id:crypto.randomUUID().slice(0,12),to:s.settings.owner,text:command(s,s.settings.owner,'/reporte','owner'),created:Date.now(),attempts:0})}})}catch(e){console.error('Mantenimiento:',e.message)}finally{maintaining=false;wakeOutbox()}
+},3000).unref();
 const httpServer=app.listen(process.env.PORT||3005,'0.0.0.0',()=>console.log('Coco Ricco V2 disponible'));
 if(process.env.DISABLE_WHATSAPP!=='1')void connect();
 function shutdown(){
