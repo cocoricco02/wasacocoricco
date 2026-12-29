@@ -63,7 +63,7 @@ OPERACIÓN
 - Pausar IA para un cliente desde el panel o comando; reanudar cuando corresponda.
 - Estados definidos: pendiente de WhatsApp, cotización, aceptación de tarifa, pago, revisión, confirmado, preparación, camino, entregado, vencido/cancelado.
 - Comandos exactos del dueño: /admin, /stock, /stock ID CANTIDAD, /precio ID IMPORTE, /abrir, /cerrar, /auto, /pedidos, /tarifa ID MONTO, /aprobar ID, /rechazar ID, /repartidor NUMERO, /horario DIA HH:MM HH:MM (0=domingo), /pausar NUMERO, /reanudar NUMERO, /reporte.
-- Repartidor: /tarifa ID MONTO, /no ID, /camino ID, /entregado ID. El estado del pedido se actualiza y el cliente recibe aviso.
+- Repartidor: recibe solamente el pedido confirmado y no necesita enviar comandos. Las consultas quedan en atención manual, desde el WhatsApp del local. El administrador puede revisar la recepción y actualizar el estado en el panel. No se envían copias automáticas del pedido al dueño.
 - Reporte de entregas e importe de productos a las 22:00 (hora de Perú) cuando el servicio está operativo.
 - Usa cron-job.org para monitorizar /health. Render gratuito puede dormir/reiniciar; el almacenamiento persistente conserva los datos, pero NO garantiza disponibilidad 24/7.
 - Gestión de comprobantes y datos personales: base de datos privada, acceso solo administrativo. Realiza copias, elimina registros cuando ya no sean necesarios y rota el antiguo webhook de Google si ya no se usa.
