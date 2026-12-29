@@ -29,10 +29,10 @@ test('agregar y quitar topping',()=>{const s=fresh();assert.match(admin(s,'/agre
 test('reserva impide cambiar modo',()=>{const s=fresh();checkout(s,f);assert.match(admin(s,'/tipo fresas con crema 12 oz unidades'),/reservas/i)});
 test('entrega confirmada permanece en cola hasta resultado',()=>{const s=fresh();const o=checkout(s);const response=confirm(s,o.id);assert.match(response,/Enviaremos tus datos/);assert.equal(s.orders[o.id].delivery.status,'queued');assert.equal(s.orders[o.id].dispatchedTo,undefined)});
 test('envío aceptado por WhatsApp distinto de recepción',()=>{const s=fresh();const o=checkout(s);confirm(s,o.id);const job=claimOutbox(s);assert.equal(job.deliveryOrder,o.id);assert.equal(completeOutbox(s,job,true),true);assert.equal(s.orders[o.id].delivery.status,'submitted');assert.equal(acknowledgeDelivery(s,'CR'+job.id,undefined),false);assert.equal(acknowledgeDelivery(s,'CR'+job.id,2),false);assert.equal(acknowledgeDelivery(s,'CR'+job.id,3),true);assert.equal(s.orders[o.id].delivery.status,'received');assert.equal(acknowledgeDelivery(s,'CR'+job.id,3),false)});
-test('fallo permanente permite reintento y avisa admin',()=>{const s=fresh();const o=checkout(s);confirm(s,o.id);const job=claimOutbox(s);completeOutbox(s,job,false,Date.now(),true);assert.equal(s.orders[o.id].delivery.status,'failed');assert.ok(s.outbox.some(x=>x.text.includes('No pude enviar')));assert.match(admin(s,'/enviar '+o.id),/en cola/);assert.equal(s.orders[o.id].delivery.status,'queued')});
+test('fallo permanente visible en admin sin mensaje duplicado',()=>{const s=fresh();const o=checkout(s);confirm(s,o.id);const job=claimOutbox(s);completeOutbox(s,job,false,Date.now(),true);assert.equal(s.orders[o.id].delivery.status,'failed');assert.ok(!s.outbox.some(x=>x.to===s.settings.owner));assert.match(admin(s,'/estadoenvio '+o.id),/Fallido/);assert.match(admin(s,'/enviar '+o.id),/en cola/);assert.equal(s.orders[o.id].delivery.status,'queued')});
 test('no duplicar envio activo',()=>{const s=fresh();const o=checkout(s);confirm(s,o.id);assert.match(admin(s,'/enviar '+o.id),/ya tiene/);assert.equal(s.outbox.filter(x=>x.deliveryOrder===o.id).length,1)});
 test('sin repartidor no afirma que envió',()=>{const s=fresh();s.settings.courier='';const o=checkout(s);const response=confirm(s,o.id);assert.match(response,/aún no podemos notificar/);assert.equal(s.orders[o.id].delivery,undefined)});
-test('repartidor acepta explícitamente',()=>{const s=fresh();const o=checkout(s);confirm(s,o.id);assert.match(command(s,courier,'/aceptar '+o.id,'courier'),/aceptado/);assert.equal(s.orders[o.id].delivery.status,'accepted')});
+test('repartidor pasa a atención manual, sin comandos, ni respuesta, ni cambio de pedido',()=>{const s=fresh();const o=checkout(s);confirm(s,o.id);const before=s.outbox.length;for(const t of ['¿Dónde recojo?', '/aceptar '+o.id,'/entregado '+o.id,'/pruebaok'])assert.equal(command(s,courier,t,'courier'),null);assert.equal(s.outbox.length,before);assert.equal(s.orders[o.id].delivery.status,'queued');assert.equal(s.orders[o.id].state,'confirmed');const c=s.chats[courier];assert.equal(c.role,'courier');assert.equal(c.paused,true);assert.equal(c.contact,'+'+courier);assert.equal(c.history.length,4);assert.match(c.history[0].text,/Dónde recojo/);assert.equal(action(s,{action:'pause',customer:courier,paused:false},true).chats.find(x=>x.customer===courier).paused,true);});
 test('Yape no se despacha antes de aprobar comprobante',()=>{const s=fresh();const o=checkout(s,f,1,'Yape');confirm(s,o.id);assert.equal(s.orders[o.id].delivery,undefined);receipt(s,customer,'data:image/png;base64,AA','demo-hash');assert.equal(s.orders[o.id].delivery,undefined);admin(s,'/aprobar '+o.id);assert.equal(s.orders[o.id].delivery.status,'queued')});
 test('corrección de dos personalizaciones pregunta cuál conservar',()=>{const s=fresh();s.chats[customer]={stage:'confirm',items:[{productId:f,quantity:1,selectedToppings:['Chinchin']},{productId:f,quantity:1,selectedToppings:['Chocobombas']}],history:[],address:'Dirección prueba',payment:'Efectivo Contra Entrega'};const a=customerTurn(s,customer,'no, solo pon una fresas con crema, has agregado 2');assert.match(a,/personalización/);const b=customerTurn(s,customer,'2');assert.match(b,/REVISA TU PEDIDO/);assert.equal(s.chats[customer].items.length,1);assert.equal(s.chats[customer].items[0].quantity,1);assert.deepEqual(s.chats[customer].items[0].selectedToppings,['Chocobombas'])});
 test('entendido no estanca la conversación',()=>{const s=fresh();s.chats[customer]={stage:'more',items:[{productId:f,quantity:1}],history:[]};assert.match(customerTurn(s,customer,'entendido'),/CONTINUAR/)});
@@ -44,7 +44,7 @@ test('pedido y consulta específicos agotados explican y ofrecen alternativa',()
 test('peticiones generales de delivery muestran solo stock actual',()=>{for(const t of ['quiero hacer un delivery','quiero que me traigan algo','¿qué tienes?','muéstrame la carta']){const s=fresh();prod(s,cocoMaracuya).stock=0;prod(s,p).enabled=false;const r=customerTurn(s,customer,t);assert.match(r,/Tazón de Coco Natural/);assert.doesNotMatch(r,/Maracuyá|Paleta de Oreo|Agotado/);assert.equal(s.chats[customer].items.length,0);}});
 test('sin stock no ofrece ningún producto ni agrega a pedido',()=>{const s=fresh();for(const x of s.catalog.products)x.enabled=false;const r=customerTurn(s,customer,'quiero hacer un delivery');assert.match(r,/no tenemos productos disponibles/);assert.equal(s.chats[customer].items.length,0);});
 test('ocultar producto que se agota mientras cliente elige',()=>{const s=fresh();customerTurn(s,customer,'quiero un helado de coco');prod(s,cocoNatural).stock=0;const r=customerTurn(s,customer,'1');assert.match(r,/no nos queda/);assert.match(r,/Maracuyá/);assert.equal(s.chats[customer].items.length,0);});
-test('aviso completo a repartidor tiene prioridad sobre cola previa',()=>{const s=fresh();s.outbox.push({id:'prior',to:customer,text:'Otro mensaje',created:1});const o=checkout(s);confirm(s,o.id);const job=claimOutbox(s);assert.equal(job.deliveryOrder,o.id);assert.equal(job.to,courier);assert.match(job.text,/NUEVO SERVICIO/);assert.match(job.text,/Dirección de simulación/);assert.match(job.text,/\/aceptar/);assert.equal(completeOutbox(s,job,true),true);assert.ok(s.outbox.some(x=>x.to===customer&&x.text.includes('esperando que el repartidor reciba')));});
+test('aviso completo a repartidor tiene prioridad sobre cola previa',()=>{const s=fresh();s.outbox.push({id:'prior',to:customer,text:'Otro mensaje',created:1});const o=checkout(s);confirm(s,o.id);const job=claimOutbox(s);assert.equal(job.deliveryOrder,o.id);assert.equal(job.to,courier);assert.match(job.text,/NUEVO SERVICIO/);assert.match(job.text,/Dirección de simulación/);assert.doesNotMatch(job.text,/\/(aceptar|no|camino|entregado|pruebaok)\b/);assert.match(job.text,/Productos por cobrar/);const before=s.outbox.length;assert.equal(completeOutbox(s,job,true),true);assert.equal(acknowledgeDelivery(s,'CR'+job.id,3),true);assert.equal(s.outbox.length,before);assert.ok(!s.outbox.some(x=>x.to===s.settings.owner));});
 
 test('teléfono con espacios o guiones se guarda igual que compacto',()=>{
  const s=fresh();assert.match(admin(s,'/repartidor +51 900 000 002'),/51900000002/);
@@ -85,7 +85,7 @@ test('helados y paletas no tienen toppings ni jarabes, Nestlé conserva su selec
 });
 test('prueba de repartidor no crea pedido ni usa datos de cliente',()=>{
  const s=fresh();assert.match(admin(s,'/probarrepartidor'),/Prueba en cola/);
- const job=claimOutbox(s);assert.ok(job.courierTest);assert.equal(job.to,courier);assert.match(job.text,/no un pedido real/);
+ const job=claimOutbox(s);assert.ok(job.courierTest);assert.equal(job.to,courier);assert.match(job.text,/no un pedido real/);assert.doesNotMatch(job.text,/\/pruebaok/);
  assert.equal(Object.keys(s.orders).length,0);completeOutbox(s,job,true);assert.equal(s.courierTest.status,'submitted');
  assert.equal(acknowledgeDelivery(s,'CR'+job.id,3),true);assert.equal(s.courierTest.status,'received');
  assert.match(admin(s,'/repartidor'),/Recibido/);
@@ -100,4 +100,30 @@ test('reenvío explícito permite recuperar sin recepción, no duplica aviso rec
  assert.match(admin(s,'/reenviar '+o.id),/cola nuevamente/);const next=claimOutbox(s);assert.equal(next.deliveryOrder,o.id);
  completeOutbox(s,next,true);acknowledgeDelivery(s,'CR'+next.id,3);
  assert.match(admin(s,'/reenviar '+o.id),/ya tiene/);
+});
+
+test('pedido confirmado solo se asigna al delivery y cliente obtiene una confirmación; sin copia al dueño',()=>{
+ const s=fresh(),o=checkout(s);confirm(s,o.id);
+ const pending=s.outbox.filter(x=>!x.failed&&!x.sent);
+ assert.equal(pending.filter(x=>x.to===courier).length,1);
+ assert.equal(pending.filter(x=>x.to===s.settings.owner).length,0);
+ assert.equal(pending.filter(x=>x.to===customer).length,1);
+ assert.match(pending.find(x=>x.to===courier).text,/Cliente:.*\n📞 Contacto:.*\n📍 Dirección:/);
+});
+test('comprobante Yape se sigue enviando al dueño, sin enviar copia del pedido después de aprobar',()=>{
+ const s=fresh(),o=checkout(s,f,1,'Yape');confirm(s,o.id);receipt(s,customer,'data:image/png;base64,AA','proof-manual');
+ const count=s.outbox.filter(x=>x.to===s.settings.owner).length;assert.equal(count,1);
+ admin(s,'/aprobar '+o.id);assert.equal(s.outbox.filter(x=>x.to===s.settings.owner).length,count);
+ const job=claimOutbox(s);assert.equal(job.to,courier);assert.match(job.text,/Productos ya pagados/);
+});
+test('prueba del repartidor no emite notificaciones automáticas al dueño',()=>{
+ const s=fresh();admin(s,'/probarrepartidor');const job=claimOutbox(s);completeOutbox(s,job,true);acknowledgeDelivery(s,'CR'+job.id,3);assert.equal(s.outbox.length,1);assert.equal(s.courierTest.status,'received');
+});
+test('cola histórica suprime copias administrativas y respuestas pendientes al repartidor, conserva pagos',()=>{
+ const s=fresh();s.courierRoute={number:courier,jid:'123456789@lid'};
+ s.outbox.push({id:'owner-copy',to:s.settings.owner,text:'🍓 *NUEVO PEDIDO CONFIRMADO*\nCR-TEST',attempts:0},{id:'old-reply',to:'123456789@lid',text:'Gracias por atender',attempts:0},{id:'proof',to:s.settings.owner,text:'💳 COMPROBANTE PENDIENTE',attempts:0});
+ const job=claimOutbox(s);assert.equal(job.id,'proof');assert.equal(s.outbox[0].failed,true);assert.equal(s.outbox[1].failed,true);
+});
+test('repartidor sin necesidad de comandos, admin puede avanzar estado manualmente',()=>{
+ const s=fresh(),o=checkout(s);confirm(s,o.id);action(s,{action:'orderStatus',id:o.id,state:'preparing'},true);action(s,{action:'orderStatus',id:o.id,state:'on_way'},true);action(s,{action:'orderStatus',id:o.id,state:'delivered'},true);assert.equal(s.orders[o.id].state,'delivered');
 });
