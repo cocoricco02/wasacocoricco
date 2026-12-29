@@ -44,4 +44,60 @@ test('pedido y consulta específicos agotados explican y ofrecen alternativa',()
 test('peticiones generales de delivery muestran solo stock actual',()=>{for(const t of ['quiero hacer un delivery','quiero que me traigan algo','¿qué tienes?','muéstrame la carta']){const s=fresh();prod(s,cocoMaracuya).stock=0;prod(s,p).enabled=false;const r=customerTurn(s,customer,t);assert.match(r,/Tazón de Coco Natural/);assert.doesNotMatch(r,/Maracuyá|Paleta de Oreo|Agotado/);assert.equal(s.chats[customer].items.length,0);}});
 test('sin stock no ofrece ningún producto ni agrega a pedido',()=>{const s=fresh();for(const x of s.catalog.products)x.enabled=false;const r=customerTurn(s,customer,'quiero hacer un delivery');assert.match(r,/no tenemos productos disponibles/);assert.equal(s.chats[customer].items.length,0);});
 test('ocultar producto que se agota mientras cliente elige',()=>{const s=fresh();customerTurn(s,customer,'quiero un helado de coco');prod(s,cocoNatural).stock=0;const r=customerTurn(s,customer,'1');assert.match(r,/no nos queda/);assert.match(r,/Maracuyá/);assert.equal(s.chats[customer].items.length,0);});
-test('aviso completo a repartidor tiene prioridad sobre cola previa',()=>{const s=fresh();s.outbox.push({id:'prior',to:customer,text:'Otro mensaje',created:1});const o=checkout(s);confirm(s,o.id);const job=claimOutbox(s);assert.equal(job.deliveryOrder,o.id);assert.equal(job.to,courier);assert.match(job.text,/NUEVO SERVICIO/);assert.match(job.text,/Dirección de simulación/);assert.match(job.text,/\/aceptar/);assert.equal(completeOutbox(s,job,true),true);assert.ok(s.outbox.some(x=>x.to===customer&&x.text.includes('Ya enviamos tu pedido')));});
+test('aviso completo a repartidor tiene prioridad sobre cola previa',()=>{const s=fresh();s.outbox.push({id:'prior',to:customer,text:'Otro mensaje',created:1});const o=checkout(s);confirm(s,o.id);const job=claimOutbox(s);assert.equal(job.deliveryOrder,o.id);assert.equal(job.to,courier);assert.match(job.text,/NUEVO SERVICIO/);assert.match(job.text,/Dirección de simulación/);assert.match(job.text,/\/aceptar/);assert.equal(completeOutbox(s,job,true),true);assert.ok(s.outbox.some(x=>x.to===customer&&x.text.includes('esperando que el repartidor reciba')));});
+
+test('teléfono con espacios o guiones se guarda igual que compacto',()=>{
+ const s=fresh();assert.match(admin(s,'/repartidor +51 900 000 002'),/51900000002/);
+ assert.match(admin(s,'/repartidor 900-000-002'),/51900000002/);
+ assert.match(admin(s,'/repartidor 900a000002'),/inválido/);assert.equal(s.settings.courier,courier);
+ assert.match(admin(s,'/repartidor'),/Número|Repartidor/);
+});
+test('todas las fresas comparten opciones sin alterar las cuotas ni el inventario',()=>{
+ const s=fresh(),before=JSON.stringify(s.catalog);
+ const ps=view(s).catalog.products.filter(x=>x.category==='fresas');
+ assert.ok(ps[0].toppings.length>=17);assert.equal(ps[0].syrups.length,4);
+ for(const x of ps){assert.deepEqual(x.toppings,ps[0].toppings);assert.deepEqual(x.syrups,ps[0].syrups);}
+ assert.deepEqual(ps.map(x=>[x.maxToppings,x.maxSyrups]),[[4,3],[4,3],[2,2],[1,1]]);
+ assert.equal(JSON.stringify(s.catalog),before);
+});
+test('consulta de toppings lista todos los disponibles incluso con IA de recomendación',()=>{
+ const s=fresh();admin(s,'/topping Chinchin agotado');
+ const t=customerTurn(s,customer,'¿Qué toppings y jarabes tienen?',{intent:'recommendation'});
+ for(const a of view(s).addonInventory.filter(x=>x.isAvailable))assert.ok(t.includes(a.name),a.name);
+ assert.doesNotMatch(t,/Chinchin/);assert.equal(s.chats[customer].items.length,0);
+});
+test('fresa de 5 oz muestra lista entera y admite elegir solo uno de cada',()=>{
+ const s=fresh(),p=prod(s,'fresas-vaso-5oz');
+ const t=chat(s,customer,'fresas con crema 5 oz',Date.now(),{productId:p.id});
+ assert.match(t,/TOPPINGS · hasta 1/);assert.match(t,/JARABES · hasta 1/);assert.match(t,/Casino menta/);
+ assert.match(chat(s,customer,'T1, T2'),/hasta 1/);
+ assert.match(chat(s,customer,'T1, J1'),/Complementos anotados/);
+ assert.deepEqual(s.chats[customer].items[0].selectedToppings,['Chinchin']);
+});
+test('helados y paletas no tienen toppings ni jarabes, Nestlé conserva su selector independiente',()=>{
+ const s=fresh(),v=view(s);
+ for(const p of v.catalog.products.filter(x=>x.category!=='fresas')){assert.equal(p.maxToppings,0);assert.equal(p.maxSyrups,0);assert.deepEqual(p.toppings,[]);assert.deepEqual(p.syrups,[]);}
+ assert.match(chat(s,customer,'helado de coco natural',Date.now(),{productId:cocoNatural}),/agregar otro producto/);
+ assert.equal(s.chats[customer].stage,'more');
+ assert.throws(()=>checkout(s,cocoNatural,1,'Efectivo Contra Entrega',['Chinchin']),/Complementos inválidos/);
+ assert.match(admin(s,'/agregar topping Almendra | '+prod(s,cocoNatural).name),/exclusivos/);
+ assert.ok(v.catalog.products.find(x=>x.id===p).nestleOption);
+});
+test('prueba de repartidor no crea pedido ni usa datos de cliente',()=>{
+ const s=fresh();assert.match(admin(s,'/probarrepartidor'),/Prueba en cola/);
+ const job=claimOutbox(s);assert.ok(job.courierTest);assert.equal(job.to,courier);assert.match(job.text,/no un pedido real/);
+ assert.equal(Object.keys(s.orders).length,0);completeOutbox(s,job,true);assert.equal(s.courierTest.status,'submitted');
+ assert.equal(acknowledgeDelivery(s,'CR'+job.id,3),true);assert.equal(s.courierTest.status,'received');
+ assert.match(admin(s,'/repartidor'),/Recibido/);
+});
+test('fallo de prueba expone motivo y permite probar otra vez',()=>{
+ const s=fresh();admin(s,'/probarrepartidor');const job=claimOutbox(s);completeOutbox(s,job,false,Date.now(),true,'Número no registrado');
+ assert.match(admin(s,'/repartidor'),/Número no registrado/);
+ assert.match(admin(s,'/probarrepartidor'),/Prueba en cola/);
+});
+test('reenvío explícito permite recuperar sin recepción, no duplica aviso recibido',()=>{
+ const s=fresh(),o=checkout(s);confirm(s,o.id);const job=claimOutbox(s);completeOutbox(s,job,true,Date.now()-65000);
+ assert.match(admin(s,'/reenviar '+o.id),/cola nuevamente/);const next=claimOutbox(s);assert.equal(next.deliveryOrder,o.id);
+ completeOutbox(s,next,true);acknowledgeDelivery(s,'CR'+next.id,3);
+ assert.match(admin(s,'/reenviar '+o.id),/ya tiene/);
+});

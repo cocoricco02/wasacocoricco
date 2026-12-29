@@ -5,7 +5,8 @@ import QRCode from 'qrcode';
 import pino from 'pino';
 import * as baileys from '@whiskeysockets/baileys';
 import {createStore} from './lib/store.mjs';
-import {action,receipt,command,expire,view,OFFICIAL,claimOutbox,completeOutbox,acknowledgeDelivery} from './lib/domain.mjs';
+import {action,receipt,command,expire,view,OFFICIAL,claimOutbox,completeOutbox,acknowledgeDelivery,setOutboxTransport} from './lib/domain.mjs';
+import {numberFromKey,verifiedRoute,resolveCourier,withTimeout} from './lib/whatsapp-delivery.mjs';
 import {interpretCustomer,customerTurn} from './lib/conversation.mjs';
 const store=await createStore(), app=express(), password=process.env.ADMIN_PASSWORD||'', key=process.env.SESSION_SECRET||'';
 if(password.length<8||key.length<32||!(process.env.AUTH_ENCRYPTION_KEY||'').length)throw Error('Configura ADMIN_PASSWORD, SESSION_SECRET y AUTH_ENCRYPTION_KEY.');
@@ -29,9 +30,9 @@ async function authState(){const saved=await store.auth.get('creds');const creds
 async function vision(media){if(!process.env.GROQ_VISION_MODEL||!process.env.GROQ_API_KEY)return null;try{let r=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+process.env.GROQ_API_KEY,'Content-Type':'application/json'},signal:AbortSignal.timeout(15000),body:JSON.stringify({model:process.env.GROQ_VISION_MODEL,messages:[{role:'user',content:[{type:'text',text:'Extrae los datos visibles: monto, fecha, destino, operación; responde JSON. No declares pago verificado ni inventes datos.'},{type:'image_url',image_url:{url:media}}]}],max_completion_tokens:200})});if(!r.ok)return null;return (await r.json()).choices[0].message.content}catch{return null}}
 const chains=new Map();
 function enqueue(k,fn){const old=chains.get(k)||Promise.resolve();let p=old.catch(()=>{}).then(fn).catch(e=>console.error('Error procesando mensaje:',e.message));chains.set(k,p);p.finally(()=>{if(chains.get(k)===p)chains.delete(k)})}
-async function inbound(msg){const remote=msg.key.remoteJid;if(!remote||remote.endsWith('@g.us')||remote==='status@broadcast'||!msg.message)return;let m=msg.message.ephemeralMessage?.message||msg.message;let t=m.conversation||m.extendedTextMessage?.text||m.imageMessage?.caption||'';let ownJids=[socket.user?.id,socket.user?.lid,socket.authState?.creds?.me?.id,socket.authState?.creds?.me?.lid].filter(Boolean).map(normJid);let self=msg.key.fromMe&&[remote,msg.key.remoteJidAlt].filter(Boolean).map(normJid).some(x=>ownJids.includes(x));if(msg.key.fromMe&&!(self&&t.startsWith('/')))return;const senderJid=msg.key.senderPn||msg.key.participantPn||msg.key.remoteJidAlt||remote;const sender=/@s\.whatsapp\.net$/.test(senderJid)?phone(senderJid):/^51\d{9}$/.test(senderJid)?senderJid:'';const state=await store.tx(s=>({settings:s.settings,context:s.chats[remote],products:view(s).catalog.products,seen:!!s.seen[msg.key.id]}));if(state.seen)return;let role=self||sender&&sender===state.settings.owner?'owner':sender&&sender===state.settings.courier?'courier':'customer';if(role==='owner'&&!t.startsWith('/'))return;
+async function inbound(msg){const remote=msg.key.remoteJid;if(!remote||remote.endsWith('@g.us')||remote==='status@broadcast'||!msg.message)return;let m=msg.message.ephemeralMessage?.message||msg.message;let t=m.conversation||m.extendedTextMessage?.text||m.imageMessage?.caption||'';let ownJids=[socket.user?.id,socket.user?.lid,socket.authState?.creds?.me?.id,socket.authState?.creds?.me?.lid].filter(Boolean).map(normJid);let self=msg.key.fromMe&&[remote,msg.key.remoteJidAlt].filter(Boolean).map(normJid).some(x=>ownJids.includes(x));if(msg.key.fromMe&&!(self&&t.startsWith('/')))return;const sender=numberFromKey(msg.key,normJid);const state=await store.tx(s=>({settings:s.settings,courierRoute:s.courierRoute,context:s.chats[remote],products:view(s).catalog.products,seen:!!s.seen[msg.key.id]}));if(state.seen)return;let role=self||sender&&sender===state.settings.owner?'owner':(sender&&sender===state.settings.courier||!sender&&state.courierRoute?.number===state.settings.courier&&state.courierRoute?.jid===normJid(remote))?'courier':'customer';if(role==='owner'&&!t.startsWith('/'))return;
 let media=null,hash=null,ocr=null,extracted=null;if(role==='customer'&&m.imageMessage){try{const bytes=await downloadMediaMessage(msg,'buffer',{}, {logger:pino({level:'silent'}),reuploadRequest:socket.updateMediaMessage});if(bytes.length>3*1024*1024)throw Error('Imagen demasiado grande');const mime=m.imageMessage.mimetype==='image/png'?'image/png':'image/jpeg';media='data:'+mime+';base64,'+bytes.toString('base64');hash=crypto.createHash('sha256').update(bytes).digest('hex');ocr=await vision(media)}catch{await socket.sendMessage(remote,{text:'No pude leer la imagen. Reenvíala como una foto de menos de 3 MB.'});return}}else if(role==='customer'&&t)extracted=await interpretCustomer(t,state,{key:process.env.GROQ_API_KEY||'',model:process.env.GROQ_MODEL||'openai/gpt-oss-120b'});
-await store.tx(s=>{if(s.seen[msg.key.id])return;s.seen[msg.key.id]=Date.now();for(const [k,v] of Object.entries(s.seen))if(v<Date.now()-7*86400000)delete s.seen[k];expire(s);if(role!=='customer'){let r=command(s,remote,t,role);if(r)s.outbox.push({id:crypto.randomUUID().replace(/-/g,'').slice(0,12).toUpperCase(),to:remote,text:r,created:Date.now(),attempts:0})}else if(media)receipt(s,remote,media,hash,ocr);else if(t)customerTurn(s,remote,t,{...(extracted||{}),contact:(/^51\d{9}$/.test(sender))?sender:undefined})});
+await store.tx(s=>{if(s.seen[msg.key.id])return;s.seen[msg.key.id]=Date.now();if(role==='courier'&&sender===s.settings.courier){const route=verifiedRoute(sender,remote,normJid);if(route)s.courierRoute={number:sender,jid:route};}for(const [k,v] of Object.entries(s.seen))if(v<Date.now()-7*86400000)delete s.seen[k];expire(s);if(role!=='customer'){let r=command(s,remote,t,role);if(r)s.outbox.push({id:crypto.randomUUID().replace(/-/g,'').slice(0,12).toUpperCase(),to:remote,text:r,created:Date.now(),attempts:0})}else if(media)receipt(s,remote,media,hash,ocr);else if(t)customerTurn(s,remote,t,{...(extracted||{}),contact:(/^51\d{9}$/.test(sender))?sender:undefined})});
  wakeOutbox();
 }
 // A failed Baileys message-retry request must not take the HTTP service offline.
@@ -81,6 +82,7 @@ async function connect(){
    })().catch(e=>console.error('Actualización de WhatsApp:',e.message));
   });
   current.ev.on('messages.update',updates=>{if(current!==socket||shuttingDown)return;void store.tx(s=>{for(const u of updates)if(u.key?.fromMe)acknowledgeDelivery(s,u.key.id,u.update?.status)}).then(wakeOutbox).catch(e=>console.error('Recepción de reparto:',e.message))});
+  current.ev.on('message-receipt.update',updates=>{if(current!==socket||shuttingDown)return;void store.tx(s=>{for(const u of updates)if(u.key?.fromMe&&(u.receipt?.receiptTimestamp||u.receipt?.readTimestamp||u.receipt?.playedTimestamp))acknowledgeDelivery(s,u.key.id,3)}).then(wakeOutbox).catch(e=>console.error('Recibo WhatsApp:',e.message))});
   current.ev.on('messages.upsert',e=>{
    if(current===socket&&!shuttingDown&&e.type==='notify')for(const m of e.messages)enqueue(m.key.remoteJid,()=>inbound(m));
   });
@@ -101,17 +103,29 @@ async function pumpOutbox(){
  try{
   for(let i=0;i<8&&ready&&!shuttingDown;i++){
    const e=await store.tx(s=>claimOutbox(s));if(!e)break;
-   const current=socket,target=jid(e.to);
+   const current=socket;
    try{
-    if(e.deliveryOrder&&(!/^519\d{8}$/.test(e.to)||phone(current.user?.id)===e.to)){
-     await store.tx(s=>completeOutbox(s,e,false,Date.now(),true));continue;
+    const tracked=e.deliveryOrder||e.courierTest;
+    let target=jid(e.to);
+    if(tracked){
+     const known=await store.tx(s=>({route:s.courierRoute,courier:s.settings.courier}));
+     // A changed number must not receive an existing customer's details automatically.
+     if(known.courier!==e.to)throw Object.assign(new Error('El repartidor configurado cambió; vuelve a enviar manualmente.'),{permanent:true});
+     target=await withTimeout(resolveCourier(current,e.to,known.route,normJid),15000,'No pudimos verificar el destinatario con WhatsApp.');
     }
-    // Send directly to the configured, validated WhatsApp number. A preliminary
-    // onWhatsApp lookup may return no result even for valid numbers.
-    const result=await current.sendMessage(target,e.media?{image:Buffer.from(e.media.split(',')[1],'base64'),caption:e.text}:{text:e.text},{messageId:'CR'+e.id});
-    if(!result?.key?.id)throw new Error('WhatsApp no confirmó la solicitud');
-    await store.tx(s=>{completeOutbox(s,e,true);s.outbox=s.outbox.filter(x=>!x.sent||x.sent>Date.now()-7*86400000)});
-   }catch(err){await store.tx(s=>completeOutbox(s,e,false));console.warn('No se pudo enviar un mensaje:',err.message)}
+    const messageId=e.messageId||(typeof baileys.generateMessageIDV2==='function'?baileys.generateMessageIDV2(current.user?.id):typeof baileys.generateMessageID==='function'?baileys.generateMessageID():'3EB0'+crypto.randomBytes(10).toString('hex').toUpperCase());
+    const registered=await store.tx(s=>setOutboxTransport(s,e,messageId,target));
+    if(!registered)continue;
+    if(current!==socket||!ready)throw Error('WhatsApp se desconectó antes del envío.');
+    const result=await withTimeout(current.sendMessage(target,e.media?{image:Buffer.from(e.media.split(',')[1],'base64'),caption:e.text}:{text:e.text},{messageId}),45000,'WhatsApp no respondió a tiempo.');
+    if(!result?.key?.id)throw Error('WhatsApp no devolvió el identificador del mensaje.');
+    await store.tx(s=>{setOutboxTransport(s,e,result.key.id,result.key.remoteJid||target);completeOutbox(s,e,true);s.outbox=s.outbox.filter(x=>!x.sent||x.sent>Date.now()-7*86400000)});
+   }catch(err){
+    // Do not expose credentials or internal stack traces in customer-facing diagnostics.
+    const detail=err.permanent?err.message:/tiempo|verificar|desconectó|identificador/.test(err.message||'')?err.message:'WhatsApp rechazó la solicitud o perdió conexión. Revisa la sesión y el número.';
+    await store.tx(s=>completeOutbox(s,e,false,Date.now(),!!err.permanent,detail));
+    console.warn('No se pudo enviar un mensaje:',err.message);
+   }
   }
  }catch(e){console.error('Cola:',e.message)}finally{sending=false;if(wakePending)wakeOutbox()}
 }
