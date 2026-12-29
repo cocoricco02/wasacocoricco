@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {initial,action,avail,command,chat,receipt,claimOutbox,completeOutbox,acknowledgeDelivery,addonAvailable,view,parseReceiptOCR,ordersForWeb,isAdminNumber,OFFICIAL,TEST_ADMIN} from '../lib/domain.mjs';
+import {initial,action,avail,command,chat,receipt,claimOutbox,completeOutbox,acknowledgeDelivery,addonAvailable,view,parseReceiptOCR,ordersForWeb,isAdminNumber,OFFICIAL,TEST_ADMIN,quotedProofDecision,setOutboxTransport} from '../lib/domain.mjs';
 import {customerTurn} from '../lib/conversation.mjs';
 const seed=JSON.parse(fs.readFileSync(new URL('../lib/seed.json',import.meta.url)));
 const f='fresas-vaso-12oz',p='paleta-oreo-nestle',customer='51900000001@s.whatsapp.net',courier='51900000002';
@@ -234,4 +234,25 @@ test('operación repetida con otra imagen alerta y mantiene revisión manual',()
  receipt(s,customer,'data:image/png;base64,AA','first',ocr);admin(s,'/rechazar '+a.id);admin(s,'/cancelar '+a.id);
  const b=checkout(s,f,1,'Yape');confirm(s,b.id);receipt(s,customer,'data:image/png;base64,BB','second',ocr);
  assert.equal(s.orders[b.id].receipt.alert,true);assert.ok(s.outbox.some(x=>x.proofOrder===b.id&&/Operación ya presentada/.test(x.text)));assert.equal(s.orders[b.id].delivery,undefined);
+});
+
+test('configura Yape separado del administrador; bot y carta leen mismo titular y número',()=>{
+ const s=fresh();
+ assert.throws(()=>action(s,{action:'settings',settings:{yapeNumber:'965123456'}},true),/titular/);
+ const d=action(s,{action:'settings',settings:{yapeNumber:'+51 965 123 456',yapeName:'Titular de prueba'}},true);
+ assert.deepEqual(d.payment,{number:'51965123456',name:'Titular de prueba'});assert.equal(d.settings.owner,OFFICIAL);
+ assert.match(customerTurn(s,customer,'¿A nombre de quién está el Yape?'),/965 123 456 · Titular: Titular de prueba/);
+ const o=checkout(s,f,1,'Yape');assert.match(confirm(s,o.id),/965 123 456 · Titular: Titular de prueba/);
+ action(s,{action:'settings',settings:{yapeNumber:'938955940',yapeName:'Otro titular de prueba'}},true);
+ assert.equal(s.orders[o.id].payTo.number,'51965123456');
+ receipt(s,customer,'data:image/png;base64,AA','configured-target',parseReceiptOCR('Yapeaste a Otra Persona\nS/ 12.00\n28 dic 2026\nNro. de operación: 12345678\n***940'));
+ assert.equal(s.orders[o.id].receipt.alert,true);const job=claimOutbox(s);assert.match(job.text,/Yape esperado: 965 123 456/);assert.match(job.text,/Nombre del titular no coincide/);assert.match(job.text,/Últimos dígitos distintos/);
+});
+test('respuesta citada SI/NO solo aplica al comprobante exacto vigente enviado al administrador',()=>{
+ const s=fresh(),o=checkout(s,f,1,'Yape');confirm(s,o.id);receipt(s,customer,'data:image/png;base64,AA','quoted-proof',null);
+ const j=claimOutbox(s);assert.match(j.text,/¿Apruebas o rechazas este pedido/);assert.equal(quotedProofDecision(s,'fake','sí'),null);
+ assert.equal(setOutboxTransport(s,j,'proof-123','51938955940@s.whatsapp.net'),true);assert.equal(quotedProofDecision(s,'proof-123','si'),null);
+ completeOutbox(s,j,true);assert.equal(quotedProofDecision(s,'proof-123','sí'),'/aprobar '+o.id);assert.equal(quotedProofDecision(s,'proof-123','no'),'/rechazar '+o.id);
+ assert.equal(quotedProofDecision(s,'proof-123','¿sí?'),null);
+ admin(s,'/aprobar '+o.id);assert.equal(quotedProofDecision(s,'proof-123','sí'),null);
 });
