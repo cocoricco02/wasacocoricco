@@ -1,21 +1,21 @@
 {
   "name": "cocoricco-whatsapp-bot-247",
   "version": "2.0.0",
-  "description": "Bot oficial de WhatsApp 24/7 para Coco Ricco Helader\u00eda & Fresas con Crema con panel web de QR",
+  "description": "Bot oficial de WhatsApp 24/7 para Coco Ricco Heladería & Fresas con Crema con panel web de QR",
   "main": "server.mjs",
   "scripts": {
     "start": "node server.mjs",
     "test": "node --test test/*.test.mjs"
   },
   "dependencies": {
-    "@whiskeysockets/baileys": "^6.7.9",
+    "@whiskeysockets/baileys": "7.3.1",
     "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
+    "pg": "^8.13.1",
     "pino": "^9.6.0",
     "pino-pretty": "^13.0.0",
-    "qrcode": "^1.5.4",
-    "pg": "^8.13.1"
+    "qrcode": "^1.5.4"
   },
   "devDependencies": {
     "nodemon": "^3.1.9"
