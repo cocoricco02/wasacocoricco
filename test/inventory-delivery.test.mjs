@@ -127,3 +127,66 @@ test('cola histórica suprime copias administrativas y respuestas pendientes al 
 test('repartidor sin necesidad de comandos, admin puede avanzar estado manualmente',()=>{
  const s=fresh(),o=checkout(s);confirm(s,o.id);action(s,{action:'orderStatus',id:o.id,state:'preparing'},true);action(s,{action:'orderStatus',id:o.id,state:'on_way'},true);action(s,{action:'orderStatus',id:o.id,state:'delivered'},true);assert.equal(s.orders[o.id].state,'delivered');
 });
+
+const mediana='fresas-vaso-8oz';
+test('reproduce el diálogo real: entiende abreviación, tamaño y referencia aunque IA diga disponibilidad',()=>{
+ const s=fresh(),send=t=>customerTurn(s,customer,t,{intent:'availability'});
+ assert.match(send('nas freas con crema'),/Qué tamaño/);
+ for(const t of ['de 8oz','fresas de 8 oz','esas fresas']){
+  const r=send(t);assert.match(r,/8 oz Mediano/);assert.match(r,/Cuántas unidades/);assert.equal(s.chats[customer].items.length,0);
+ }
+ assert.match(send('una'),/Anoté 1 × Fresas con Crema — 8 oz Mediano/);
+ assert.equal(s.chats[customer].items.length,1);assert.equal(s.chats[customer].items[0].productId,mediana);
+});
+test('consulta de disponibilidad, selección con género femenino y cantidad tras reinicio',()=>{
+ let s=fresh();customerTurn(s,customer,'¿tienen fresas con crema?');
+ assert.match(customerTurn(s,customer,'la mediana',{intent:'availability'}),/Cuántas unidades/);
+ s=JSON.parse(JSON.stringify(s));
+ assert.match(customerTurn(s,customer,'dos porfa',{intent:'unknown'}),/Anoté 2 × Fresas con Crema — 8 oz/);
+ assert.equal(s.chats[customer].items[0].quantity,2);
+});
+test('consultas sobre precio y stock no crean pedido ni suponen cantidad',()=>{
+ const s=fresh();customerTurn(s,customer,'¿tienen fresas con crema?');customerTurn(s,customer,'de 8 oz');
+ assert.match(customerTurn(s,customer,'¿cuánto cuesta la de 8 oz?'),/S\/ 8.00/);
+ assert.equal(s.chats[customer].items.length,0);
+ assert.match(customerTurn(s,customer,'solo estoy preguntando'),/No voy a agregar/);
+ assert.equal(s.chats[customer].pendingProduct,null);assert.equal(s.chats[customer].inquiryIds,undefined);
+});
+test('referencia a un helado y cantidad sin repetir el nombre',()=>{
+ const s=fresh();customerTurn(s,customer,'¿tienen helado de coco natural?');
+ assert.match(customerTurn(s,customer,'ese',{intent:'availability'}),/Cuántas unidades/);
+ assert.match(customerTurn(s,customer,'1',{intent:'availability'}),/Anoté 1 × Helado/);
+ assert.equal(s.chats[customer].items[0].productId,cocoNatural);
+});
+test('una paleta consultada y luego solicitada informalmente',()=>{
+ const s=fresh();customerTurn(s,customer,'¿tienen paleta de oreo?');
+ assert.match(customerTurn(s,customer,'esa paleta',{intent:'availability'}),/Cuántas unidades/);
+ assert.match(customerTurn(s,customer,'dos de esas'),/Anoté 2 × Paleta de Oreo/);
+ assert.equal(s.chats[customer].items[0].productId,p);
+});
+test('referencia ambigua no escoge al azar, permite elegir tamaño y cantidad',()=>{
+ const s=fresh();customerTurn(s,customer,'¿tienen fresas con crema?');
+ assert.match(customerTurn(s,customer,'esas fresas',{intent:'availability'}),/Qué tamaño/);
+ assert.equal(s.chats[customer].items.length,0);
+ assert.match(customerTurn(s,customer,'3'),/8 oz Mediano.*por unidad/s);
+ assert.match(customerTurn(s,customer,'una'),/Anoté 1 × Fresas con Crema — 8 oz/);
+});
+test('producto agotado después de elegir nunca se agrega y ofrece alternativa',()=>{
+ const s=fresh();customerTurn(s,customer,'¿tienen fresas con crema?');customerTurn(s,customer,'de 8 oz');
+ prod(s,mediana).available=false;
+ assert.match(customerTurn(s,customer,'una'),/no nos queda.*8 oz/i);
+ assert.equal(s.chats[customer].items.length,0);
+});
+test('cambia de tamaño antes de indicar cantidad y evita cantidades accidentales',()=>{
+ const s=fresh();customerTurn(s,customer,'¿tienen fresas con crema?');customerTurn(s,customer,'de 8 oz');
+ assert.match(customerTurn(s,customer,'la de 10 oz'),/10 oz Especial.*Cuántas unidades/s);
+ assert.equal(s.chats[customer].items.length,0);
+ assert.match(customerTurn(s,customer,'2.5'),/cantidad entera/);
+ assert.equal(s.chats[customer].items.length,0);
+ assert.match(customerTurn(s,customer,'dos'),/Anoté 2 × Fresas con Crema — 10 oz/);
+});
+test('cantidad indicada antes del tamaño se mantiene',()=>{
+ const s=fresh();customerTurn(s,customer,'quiero dos fresas con crema');
+ assert.match(customerTurn(s,customer,'de 8oz',{intent:'availability'}),/Anoté 2 × Fresas con Crema — 8 oz/);
+ assert.equal(s.chats[customer].items[0].quantity,2);
+});
