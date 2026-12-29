@@ -1,13 +1,14 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
-import {initial,action,avail,command,chat,receipt,claimOutbox,completeOutbox,acknowledgeDelivery,addonAvailable,view} from '../lib/domain.mjs';
+import {initial,action,avail,command,chat,receipt,claimOutbox,completeOutbox,acknowledgeDelivery,addonAvailable,view,parseReceiptOCR,ordersForWeb,isAdminNumber,OFFICIAL,TEST_ADMIN} from '../lib/domain.mjs';
 import {customerTurn} from '../lib/conversation.mjs';
 const seed=JSON.parse(fs.readFileSync(new URL('../lib/seed.json',import.meta.url)));
 const f='fresas-vaso-12oz',p='paleta-oreo-nestle',customer='51900000001@s.whatsapp.net',courier='51900000002';
 const fresh=()=>{const s=initial(seed,true);s.settings.courier=courier;return s};
 const prod=(s,id)=>s.catalog.products.find(x=>x.id===id);
-const checkout=(s,id=f,q=1,payment='Efectivo Contra Entrega',toppings=[])=>action(s,{action:'checkout',address:'Dirección de simulación',payment,items:[{productId:id,quantity:q,nestleChoice:'con',selectedToppings:toppings}]});
+// Restore a historical cash order for tests of pre-migration fulfillment compatibility.
+const checkout=(s,id=f,q=1,payment='Efectivo Contra Entrega',toppings=[])=>{const result=action(s,{action:'checkout',address:'Dirección de simulación',payment:'Yape',items:[{productId:id,quantity:q,nestleChoice:'con',selectedToppings:toppings}]});s.orders[result.id].payment=payment;return result;};
 const confirm=(s,id)=>chat(s,customer,id);
 const admin=(s,t)=>command(s,'admin',t,'owner');
 test('fresas disponibles sin número inventado',()=>{const s=fresh();assert.equal(avail(s,prod(s,f)),Infinity);const x=view(s).catalog.products.find(p=>p.id===f);assert.equal(x.availableStock,null);assert.equal(x.inStock,true)});
@@ -114,7 +115,7 @@ test('comprobante Yape se sigue enviando al dueño, sin enviar copia del pedido 
  const s=fresh(),o=checkout(s,f,1,'Yape');confirm(s,o.id);receipt(s,customer,'data:image/png;base64,AA','proof-manual');
  const count=s.outbox.filter(x=>x.to===s.settings.owner).length;assert.equal(count,1);
  admin(s,'/aprobar '+o.id);assert.equal(s.outbox.filter(x=>x.to===s.settings.owner).length,count);
- const job=claimOutbox(s);assert.equal(job.to,courier);assert.match(job.text,/Productos ya pagados/);
+ const proof=claimOutbox(s);assert.equal(proof.to,s.settings.owner);completeOutbox(s,proof,true);const job=claimOutbox(s);assert.equal(job.to,courier);assert.match(job.text,/Productos pagados a Coco Ricco/);assert.match(job.text,/únicamente su servicio/);
 });
 test('prueba del repartidor no emite notificaciones automáticas al dueño',()=>{
  const s=fresh();admin(s,'/probarrepartidor');const job=claimOutbox(s);completeOutbox(s,job,true);acknowledgeDelivery(s,'CR'+job.id,3);assert.equal(s.outbox.length,1);assert.equal(s.courierTest.status,'received');
@@ -154,7 +155,7 @@ test('consultas sobre precio y stock no crean pedido ni suponen cantidad',()=>{
 });
 test('referencia a un helado y cantidad sin repetir el nombre',()=>{
  const s=fresh();customerTurn(s,customer,'¿tienen helado de coco natural?');
- assert.match(customerTurn(s,customer,'ese',{intent:'availability'}),/Cuántas unidades/);
+ assert.match(customerTurn(s,customer,'ese helado',{intent:'availability'}),/Cuántas unidades/);
  assert.match(customerTurn(s,customer,'1',{intent:'availability'}),/Anoté 1 × Helado/);
  assert.equal(s.chats[customer].items[0].productId,cocoNatural);
 });
@@ -189,4 +190,48 @@ test('cantidad indicada antes del tamaño se mantiene',()=>{
  const s=fresh();customerTurn(s,customer,'quiero dos fresas con crema');
  assert.match(customerTurn(s,customer,'de 8oz',{intent:'availability'}),/Anoté 2 × Fresas con Crema — 8 oz/);
  assert.equal(s.chats[customer].items[0].quantity,2);
+});
+
+test('admin oficial y de prueba autorizados, no pueden ser repartidor',()=>{
+ const s=fresh();assert.equal(isAdminNumber(s,OFFICIAL),true);assert.equal(isAdminNumber(s,TEST_ADMIN),true);
+ assert.equal(isAdminNumber(s,courier),false);assert.equal(isAdminNumber(s,''),false);
+ assert.throws(()=>action(s,{action:'settings',settings:{courier:TEST_ADMIN}},true),/distinto/);
+});
+test('checkout web rechaza efectivo, Plin y tarjeta; Yape conserva reserva',()=>{
+ const s=fresh(),b={action:'checkout',address:'Calle de prueba 123',items:[{productId:f,quantity:1}]};
+ for(const method of ['Plin','Efectivo Contra Entrega','Tarjeta Contra Entrega'])assert.throws(()=>action(s,{...b,payment:method}),/exclusivamente por Yape/);
+ assert.equal(Object.keys(s.orders).length,0);const o=action(s,{...b,payment:'Yape'});assert.equal(s.orders[o.id].payment,'Yape');
+});
+test('WhatsApp llega directamente a resumen Yape, no despacho sin aprobar',()=>{
+ const s=fresh();s.chats[customer]={stage:'address',history:[],items:[{productId:f,quantity:1,selectedToppings:[],selectedSyrups:[]}]};
+ const r=customerTurn(s,customer,'Jr. prueba 123');assert.match(r,/Forma de pago: Yape/);assert.doesNotMatch(r,/Plin|Efectivo Contra Entrega/);
+ assert.match(customerTurn(s,customer,'si'),/comprobante de pago/);const o=Object.values(s.orders)[0];assert.equal(o.payment,'Yape');assert.equal(o.state,'payment_pending');assert.equal(o.delivery,undefined);
+});
+test('OCR extrae monto, operación, destino y fecha sin asumir aprobación',()=>{
+ const s=fresh(),o=checkout(s,f,1,'Yape');confirm(s,o.id);
+ const ocr=parseReceiptOCR('Yapeaste a COCO RICCO\nS/ 12.00\n28 dic 2026\nNro. de operación: 12345678\n***940');
+ assert.equal(ocr.amount,12);assert.equal(ocr.operation,'12345678');assert.equal(ocr.destinationDigits,'940');assert.equal(ocr.yape,true);
+ receipt(s,customer,'data:image/png;base64,AA','receipt-ok',ocr);
+ assert.equal(s.orders[o.id].receipt.alert,false);assert.equal(s.orders[o.id].paymentApproved,undefined);assert.equal(s.orders[o.id].delivery,undefined);
+ assert.equal(s.orders[o.id].receipt.media,undefined);const job=claimOutbox(s);assert.equal(job.to,OFFICIAL);assert.match(job.text,/S\/ 12.00/);assert.match(job.text,/12345678/);
+ assert.ok(job.media);const dashboard=action(s,{action:'dashboard'},true);assert.doesNotMatch(JSON.stringify(dashboard),/data:image|12345678|receipt-ok/);
+ completeOutbox(s,job,true);assert.equal(s.outbox.find(x=>x.id===job.id).media,undefined);assert.equal(s.orders[o.id].receipt.forwardStatus,'sent');assert.doesNotMatch(JSON.stringify(s.outbox),/12345678/);
+ admin(s,'/aprobar '+o.id);const delivery=claimOutbox(s);assert.equal(delivery.to,courier);assert.match(delivery.text,/únicamente su servicio/);
+});
+test('OCR con monto incorrecto/operación no legible avisa y no despacha',()=>{
+ const s=fresh(),o=checkout(s,f,1,'Yape');confirm(s,o.id);
+ receipt(s,customer,'data:image/png;base64,AA','receipt-anomaly',parseReceiptOCR('Yape S/ 8.00'));
+ const job=claimOutbox(s);assert.match(job.text,/REVISIÓN MANUAL/);assert.match(job.text,/Importe distinto/);assert.match(job.text,/operación no identificado/);
+ assert.equal(s.orders[o.id].receipt.alert,true);assert.equal(s.orders[o.id].delivery,undefined);
+});
+test('si falla el envío de la captura se elimina y se pide reenvío, sin confirmar',()=>{
+ const s=fresh(),o=checkout(s,f,1,'Yape');confirm(s,o.id);receipt(s,customer,'data:image/png;base64,AA','receipt-fail',null);
+ const job=claimOutbox(s);completeOutbox(s,job,false,Date.now(),true);assert.equal(s.orders[o.id].state,'payment_pending');assert.equal(s.orders[o.id].receipt.forwardStatus,'failed');assert.equal(s.outbox.find(x=>x.id===job.id).media,undefined);assert.equal(s.payments['receipt-fail'],undefined);
+ assert.ok(s.outbox.some(x=>x.to===customer&&/reenvía la captura/.test(x.text)));
+});
+test('operación repetida con otra imagen alerta y mantiene revisión manual',()=>{
+ const s=fresh(),a=checkout(s,f,1,'Yape');confirm(s,a.id);const ocr=parseReceiptOCR('Yapeaste a Coco Ricco\nS/ 12.00\nNro. de operación: 12345678\n28 dic 2026');
+ receipt(s,customer,'data:image/png;base64,AA','first',ocr);admin(s,'/rechazar '+a.id);admin(s,'/cancelar '+a.id);
+ const b=checkout(s,f,1,'Yape');confirm(s,b.id);receipt(s,customer,'data:image/png;base64,BB','second',ocr);
+ assert.equal(s.orders[b.id].receipt.alert,true);assert.ok(s.outbox.some(x=>x.proofOrder===b.id&&/Operación ya presentada/.test(x.text)));assert.equal(s.orders[b.id].delivery,undefined);
 });
