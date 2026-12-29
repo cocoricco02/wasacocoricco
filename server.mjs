@@ -6,7 +6,7 @@ import pino from 'pino';
 import * as baileys from '@whiskeysockets/baileys';
 import {createStore} from './lib/store.mjs';
 import {action,receipt,command,expire,view,OFFICIAL,claimOutbox,completeOutbox,acknowledgeDelivery,setOutboxTransport} from './lib/domain.mjs';
-import {numberFromKey,verifiedRoute,resolveCourier,withTimeout} from './lib/whatsapp-delivery.mjs';
+import {inboundNumber,directJid,verifiedRoute,resolveCourier,transportError,withTimeout} from './lib/whatsapp-delivery.mjs';
 import {interpretCustomer,customerTurn} from './lib/conversation.mjs';
 const store=await createStore(), app=express(), password=process.env.ADMIN_PASSWORD||'', key=process.env.SESSION_SECRET||'';
 if(password.length<8||key.length<32||!(process.env.AUTH_ENCRYPTION_KEY||'').length)throw Error('Configura ADMIN_PASSWORD, SESSION_SECRET y AUTH_ENCRYPTION_KEY.');
@@ -24,13 +24,13 @@ app.post('/api/catalog',async(req,res)=>{try{const b=req.body||{};if(b.action===
 app.get('/api/status',(req,res)=>{if(!auth(req))return res.status(401).json({error:'Acceso administrativo requerido'});res.json({status:connection,qrCode:qr,isReady:ready,connectedNumber:ready?phone(socket?.user?.id):null})});
 app.get('/api/pedidos',async(req,res)=>{if(!auth(req))return res.status(401).json({error:'Acceso administrativo requerido'});res.json(await store.tx(s=>Object.values(s.orders)))});
 app.use(express.static(new URL('./public',import.meta.url).pathname));
-const {BufferJSON,initAuthCreds,proto,DisconnectReason,fetchLatestBaileysVersion,downloadMediaMessage}=baileys;
-const makeSocket=baileys.default?.default||baileys.default;
-async function authState(){const saved=await store.auth.get('creds');const creds=saved?JSON.parse(saved,BufferJSON.reviver):initAuthCreds();return {state:{creds,keys:{async get(type,ids){let out={};for(const k of ids){let v=await store.auth.get(type+':'+k);if(v){v=JSON.parse(v,BufferJSON.reviver);if(type==='app-state-sync-key')v=proto.Message.AppStateSyncKeyData.fromObject(v);out[k]=v}}return out},async set(data){for(const [type,values] of Object.entries(data))for(const [k,v] of Object.entries(values))await store.auth.set(type+':'+k,v?JSON.stringify(v,BufferJSON.replacer):null)}}},save:()=>store.auth.set('creds',JSON.stringify(creds,BufferJSON.replacer))}}
+const {BufferJSON,initAuthCreds,proto,DisconnectReason,downloadMediaMessage}=baileys;
+const makeSocket=baileys.makeWASocket||baileys.default?.default||baileys.default;
+async function authState(){const saved=await store.auth.get('creds');const creds=saved?JSON.parse(saved,BufferJSON.reviver):initAuthCreds();return {state:{creds,keys:{async *listIds(type){for(const id of await store.auth.listIds(type+':'))yield id;},async get(type,ids){let out={};for(const k of ids){let v=await store.auth.get(type+':'+k);if(v){v=JSON.parse(v,BufferJSON.reviver);if(type==='app-state-sync-key')v=proto.Message.AppStateSyncKeyData.fromObject(v);out[k]=v}}return out},async set(data){for(const [type,values] of Object.entries(data))for(const [k,v] of Object.entries(values))await store.auth.set(type+':'+k,v?JSON.stringify(v,BufferJSON.replacer):null)}}},save:()=>store.auth.set('creds',JSON.stringify(creds,BufferJSON.replacer))}}
 async function vision(media){if(!process.env.GROQ_VISION_MODEL||!process.env.GROQ_API_KEY)return null;try{let r=await fetch('https://api.groq.com/openai/v1/chat/completions',{method:'POST',headers:{Authorization:'Bearer '+process.env.GROQ_API_KEY,'Content-Type':'application/json'},signal:AbortSignal.timeout(15000),body:JSON.stringify({model:process.env.GROQ_VISION_MODEL,messages:[{role:'user',content:[{type:'text',text:'Extrae los datos visibles: monto, fecha, destino, operación; responde JSON. No declares pago verificado ni inventes datos.'},{type:'image_url',image_url:{url:media}}]}],max_completion_tokens:200})});if(!r.ok)return null;return (await r.json()).choices[0].message.content}catch{return null}}
 const chains=new Map();
 function enqueue(k,fn){const old=chains.get(k)||Promise.resolve();let p=old.catch(()=>{}).then(fn).catch(e=>console.error('Error procesando mensaje:',e.message));chains.set(k,p);p.finally(()=>{if(chains.get(k)===p)chains.delete(k)})}
-async function inbound(msg){const remote=msg.key.remoteJid;if(!remote||remote.endsWith('@g.us')||remote==='status@broadcast'||!msg.message)return;let m=msg.message.ephemeralMessage?.message||msg.message;let t=m.conversation||m.extendedTextMessage?.text||m.imageMessage?.caption||'';let ownJids=[socket.user?.id,socket.user?.lid,socket.authState?.creds?.me?.id,socket.authState?.creds?.me?.lid].filter(Boolean).map(normJid);let self=msg.key.fromMe&&[remote,msg.key.remoteJidAlt].filter(Boolean).map(normJid).some(x=>ownJids.includes(x));if(msg.key.fromMe&&!(self&&t.startsWith('/')))return;const sender=numberFromKey(msg.key,normJid);const state=await store.tx(s=>({settings:s.settings,courierRoute:s.courierRoute,context:s.chats[remote],products:view(s).catalog.products,seen:!!s.seen[msg.key.id]}));if(state.seen)return;let role=self||sender&&sender===state.settings.owner?'owner':(sender&&sender===state.settings.courier||!sender&&state.courierRoute?.number===state.settings.courier&&state.courierRoute?.jid===normJid(remote))?'courier':'customer';if(role==='owner'&&!t.startsWith('/'))return;
+async function inbound(msg){const remote=msg.key.remoteJid;if(!directJid(normJid(remote))||!msg.message)return;let m=msg.message.ephemeralMessage?.message||msg.message;let t=m.conversation||m.extendedTextMessage?.text||m.imageMessage?.caption||'';let ownJids=[socket.user?.id,socket.user?.lid,socket.authState?.creds?.me?.id,socket.authState?.creds?.me?.lid].filter(Boolean).map(normJid);let self=msg.key.fromMe&&[remote,msg.key.remoteJidAlt].filter(Boolean).map(normJid).some(x=>ownJids.includes(x));if(msg.key.fromMe&&!(self&&t.startsWith('/')))return;const sender=await inboundNumber(socket,msg.key,normJid);const state=await store.tx(s=>({settings:s.settings,courierRoute:s.courierRoute,context:s.chats[remote],products:view(s).catalog.products,seen:!!s.seen[msg.key.id]}));if(state.seen)return;let role=self||sender&&sender===state.settings.owner?'owner':(sender&&sender===state.settings.courier||!sender&&state.courierRoute?.number===state.settings.courier&&state.courierRoute?.jid===normJid(remote))?'courier':'customer';if(role==='owner'&&!t.startsWith('/'))return;
 let media=null,hash=null,ocr=null,extracted=null;if(role==='customer'&&m.imageMessage){try{const bytes=await downloadMediaMessage(msg,'buffer',{}, {logger:pino({level:'silent'}),reuploadRequest:socket.updateMediaMessage});if(bytes.length>3*1024*1024)throw Error('Imagen demasiado grande');const mime=m.imageMessage.mimetype==='image/png'?'image/png':'image/jpeg';media='data:'+mime+';base64,'+bytes.toString('base64');hash=crypto.createHash('sha256').update(bytes).digest('hex');ocr=await vision(media)}catch{await socket.sendMessage(remote,{text:'No pude leer la imagen. Reenvíala como una foto de menos de 3 MB.'});return}}else if(role==='customer'&&t)extracted=await interpretCustomer(t,state,{key:process.env.GROQ_API_KEY||'',model:process.env.GROQ_MODEL||'openai/gpt-oss-120b'});
 await store.tx(s=>{if(s.seen[msg.key.id])return;s.seen[msg.key.id]=Date.now();if(role==='courier'&&sender===s.settings.courier){const route=verifiedRoute(sender,remote,normJid);if(route)s.courierRoute={number:sender,jid:route};}for(const [k,v] of Object.entries(s.seen))if(v<Date.now()-7*86400000)delete s.seen[k];expire(s);if(role!=='customer'){let r=command(s,remote,t,role);if(r)s.outbox.push({id:crypto.randomUUID().replace(/-/g,'').slice(0,12).toUpperCase(),to:remote,text:r,created:Date.now(),attempts:0})}else if(media)receipt(s,remote,media,hash,ocr);else if(t)customerTurn(s,remote,t,{...(extracted||{}),contact:(/^51\d{9}$/.test(sender))?sender:undefined})});
  wakeOutbox();
@@ -59,9 +59,8 @@ async function connect(){
  reconnecting=true;
  try{
   const {state,save}=await authState();
-  const {version}=await fetchLatestBaileysVersion();
   if(shuttingDown)return;
-  const current=makeSocket({version,auth:state,logger:pino({level:'silent'}),browser:['Coco Ricco','Chrome','2.0.0']});
+  const current=makeSocket({auth:state,logger:pino({level:'silent'}),browser:baileys.Browsers.ubuntu('Chrome')});
   socket=current;
   current.ev.on('creds.update',()=>{if(current===socket&&!shuttingDown)save().catch(e=>console.error('Credenciales:',e.message))});
   current.ev.on('connection.update',u=>{
@@ -104,6 +103,7 @@ async function pumpOutbox(){
   for(let i=0;i<8&&ready&&!shuttingDown;i++){
    const e=await store.tx(s=>claimOutbox(s));if(!e)break;
    const current=socket;
+   let stage='preparación del mensaje';
    try{
     const tracked=e.deliveryOrder||e.courierTest;
     let target=jid(e.to);
@@ -111,20 +111,22 @@ async function pumpOutbox(){
      const known=await store.tx(s=>({route:s.courierRoute,courier:s.settings.courier}));
      // A changed number must not receive an existing customer's details automatically.
      if(known.courier!==e.to)throw Object.assign(new Error('El repartidor configurado cambió; vuelve a enviar manualmente.'),{permanent:true});
-     target=await withTimeout(resolveCourier(current,e.to,known.route,normJid),15000,'No pudimos verificar el destinatario con WhatsApp.');
+     stage='resolución del destinatario';
+     target=await withTimeout(resolveCourier(current,e.to,known.route,normJid,detail=>console.warn(detail)),16000,'Tiempo agotado verificando destinatario.');
     }
     const messageId=e.messageId||(typeof baileys.generateMessageIDV2==='function'?baileys.generateMessageIDV2(current.user?.id):typeof baileys.generateMessageID==='function'?baileys.generateMessageID():'3EB0'+crypto.randomBytes(10).toString('hex').toUpperCase());
     const registered=await store.tx(s=>setOutboxTransport(s,e,messageId,target));
     if(!registered)continue;
     if(current!==socket||!ready)throw Error('WhatsApp se desconectó antes del envío.');
+    stage='transmisión del mensaje';
     const result=await withTimeout(current.sendMessage(target,e.media?{image:Buffer.from(e.media.split(',')[1],'base64'),caption:e.text}:{text:e.text},{messageId}),45000,'WhatsApp no respondió a tiempo.');
     if(!result?.key?.id)throw Error('WhatsApp no devolvió el identificador del mensaje.');
-    await store.tx(s=>{setOutboxTransport(s,e,result.key.id,result.key.remoteJid||target);completeOutbox(s,e,true);s.outbox=s.outbox.filter(x=>!x.sent||x.sent>Date.now()-7*86400000)});
+    await store.tx(s=>{if(tracked&&s.settings.courier===e.to&&verifiedRoute(e.to,target,normJid))s.courierRoute={number:e.to,jid:target};setOutboxTransport(s,e,result.key.id,result.key.remoteJid||target);completeOutbox(s,e,true);s.outbox=s.outbox.filter(x=>!x.sent||x.sent>Date.now()-7*86400000)});
    }catch(err){
     // Do not expose credentials or internal stack traces in customer-facing diagnostics.
-    const detail=err.permanent?err.message:/tiempo|verificar|desconectó|identificador/.test(err.message||'')?err.message:'WhatsApp rechazó la solicitud o perdió conexión. Revisa la sesión y el número.';
+    const detail=transportError(err,stage);
     await store.tx(s=>completeOutbox(s,e,false,Date.now(),!!err.permanent,detail));
-    console.warn('No se pudo enviar un mensaje:',err.message);
+    console.warn('No se pudo enviar un mensaje:',detail);
    }
   }
  }catch(e){console.error('Cola:',e.message)}finally{sending=false;if(wakePending)wakeOutbox()}
@@ -134,7 +136,7 @@ setInterval(async()=>{
  if(maintaining||shuttingDown)return;maintaining=true;
  try{await store.tx(s=>{expire(s);const now=new Date();const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);const hour=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Lima',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);if(hour>=s.settings.reportTime&&s.lastReport!==day){s.lastReport=day;s.outbox.push({id:crypto.randomUUID().slice(0,12),to:s.settings.owner,text:command(s,s.settings.owner,'/reporte','owner'),created:Date.now(),attempts:0})}})}catch(e){console.error('Mantenimiento:',e.message)}finally{maintaining=false;wakeOutbox()}
 },3000).unref();
-const httpServer=app.listen(process.env.PORT||3005,'0.0.0.0',()=>console.log('Coco Ricco V2 disponible'));
+const httpServer=app.listen(process.env.PORT||3005,'0.0.0.0',()=>console.log('Coco Ricco V2 · transporte WhatsApp 7.3.1 disponible'));
 if(process.env.DISABLE_WHATSAPP!=='1')void connect();
 function shutdown(){
  if(shuttingDown)return;
