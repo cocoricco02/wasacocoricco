@@ -34,7 +34,7 @@ test('fallo permanente visible en admin sin mensaje duplicado',()=>{const s=fres
 test('no duplicar envio activo',()=>{const s=fresh();const o=checkout(s);confirm(s,o.id);assert.match(admin(s,'/enviar '+o.id),/ya tiene/);assert.equal(s.outbox.filter(x=>x.deliveryOrder===o.id).length,1)});
 test('sin repartidor no afirma que envió',()=>{const s=fresh();s.settings.courier='';const o=checkout(s);const response=confirm(s,o.id);assert.match(response,/aún no podemos notificar/);assert.equal(s.orders[o.id].delivery,undefined)});
 test('repartidor pasa a atención manual, sin comandos, ni respuesta, ni cambio de pedido',()=>{const s=fresh();const o=checkout(s);confirm(s,o.id);const before=s.outbox.length;for(const t of ['¿Dónde recojo?', '/aceptar '+o.id,'/entregado '+o.id,'/pruebaok'])assert.equal(command(s,courier,t,'courier'),null);assert.equal(s.outbox.length,before);assert.equal(s.orders[o.id].delivery.status,'queued');assert.equal(s.orders[o.id].state,'confirmed');const c=s.chats[courier];assert.equal(c.role,'courier');assert.equal(c.paused,true);assert.equal(c.contact,'+'+courier);assert.equal(c.history.length,4);assert.match(c.history[0].text,/Dónde recojo/);assert.equal(action(s,{action:'pause',customer:courier,paused:false},true).chats.find(x=>x.customer===courier).paused,true);});
-test('Yape no se despacha antes de aprobar comprobante',()=>{const s=fresh();const o=checkout(s,f,1,'Yape');confirm(s,o.id);assert.equal(s.orders[o.id].delivery,undefined);receipt(s,customer,'data:image/png;base64,AA','demo-hash');assert.equal(s.orders[o.id].delivery,undefined);admin(s,'/aprobar '+o.id);assert.equal(s.orders[o.id].delivery.status,'queued')});
+test('Yape no se despacha antes de aprobar comprobante',()=>{const s=fresh();const o=checkout(s,f,1,'Yape');confirm(s,o.id);assert.equal(s.orders[o.id].delivery,undefined);receipt(s,customer,'data:image/png;base64,AA','demo-hash');assert.equal(s.orders[o.id].delivery,undefined);assert.match(admin(s,'/aprobar '+o.id),/Espera a que el comprobante/);completeOutbox(s,claimOutbox(s),true);admin(s,'/aprobar '+o.id);assert.equal(s.orders[o.id].delivery.status,'queued')});
 test('corrección de dos personalizaciones pregunta cuál conservar',()=>{const s=fresh();s.chats[customer]={stage:'confirm',items:[{productId:f,quantity:1,selectedToppings:['Chinchin']},{productId:f,quantity:1,selectedToppings:['Chocobombas']}],history:[],address:'Dirección prueba',payment:'Efectivo Contra Entrega'};const a=customerTurn(s,customer,'no, solo pon una fresas con crema, has agregado 2');assert.match(a,/personalización/);const b=customerTurn(s,customer,'2');assert.match(b,/REVISA TU PEDIDO/);assert.equal(s.chats[customer].items.length,1);assert.equal(s.chats[customer].items[0].quantity,1);assert.deepEqual(s.chats[customer].items[0].selectedToppings,['Chocobombas'])});
 test('entendido no estanca la conversación',()=>{const s=fresh();s.chats[customer]={stage:'more',items:[{productId:f,quantity:1}],history:[]};assert.match(customerTurn(s,customer,'entendido'),/CONTINUAR/)});
 test('pregunta de disponibilidad no agrega pedido',()=>{const s=fresh();assert.match(customerTurn(s,customer,'hola, tendrás fresas con crema?'),/Disponible al momento/);assert.equal(s.chats[customer].items.length,0)});
@@ -114,8 +114,8 @@ test('pedido confirmado solo se asigna al delivery y cliente obtiene una confirm
 test('comprobante Yape se sigue enviando al dueño, sin enviar copia del pedido después de aprobar',()=>{
  const s=fresh(),o=checkout(s,f,1,'Yape');confirm(s,o.id);receipt(s,customer,'data:image/png;base64,AA','proof-manual');
  const count=s.outbox.filter(x=>x.to===s.settings.owner).length;assert.equal(count,1);
- admin(s,'/aprobar '+o.id);assert.equal(s.outbox.filter(x=>x.to===s.settings.owner).length,count);
- const proof=claimOutbox(s);assert.equal(proof.to,s.settings.owner);completeOutbox(s,proof,true);const job=claimOutbox(s);assert.equal(job.to,courier);assert.match(job.text,/Productos pagados a Coco Ricco/);assert.match(job.text,/únicamente su servicio/);
+ const proof=claimOutbox(s);assert.equal(proof.to,s.settings.owner);completeOutbox(s,proof,true);admin(s,'/aprobar '+o.id);assert.equal(s.outbox.filter(x=>x.to===s.settings.owner).length,count);
+ const job=claimOutbox(s);assert.equal(job.to,courier);assert.match(job.text,/Productos pagados a Coco Ricco/);assert.match(job.text,/únicamente su servicio/);
 });
 test('prueba del repartidor no emite notificaciones automáticas al dueño',()=>{
  const s=fresh();admin(s,'/probarrepartidor');const job=claimOutbox(s);completeOutbox(s,job,true);acknowledgeDelivery(s,'CR'+job.id,3);assert.equal(s.outbox.length,1);assert.equal(s.courierTest.status,'received');
@@ -209,7 +209,7 @@ test('WhatsApp llega directamente a resumen Yape, no despacho sin aprobar',()=>{
 });
 test('OCR extrae monto, operación, destino y fecha sin asumir aprobación',()=>{
  const s=fresh(),o=checkout(s,f,1,'Yape');confirm(s,o.id);
- const ocr=parseReceiptOCR('Yapeaste a COCO RICCO\nS/ 12.00\n28 dic 2026\nNro. de operación: 12345678\n***940');
+ const today=new Intl.DateTimeFormat('es-PE',{timeZone:'America/Lima',day:'2-digit',month:'2-digit',year:'numeric'}).format(new Date());const ocr=parseReceiptOCR('Yapeaste a COCO RICCO\nS/ 12.00\n'+today+'\nNro. de operación: 12345678\n***940');
  assert.equal(ocr.amount,12);assert.equal(ocr.operation,'12345678');assert.equal(ocr.destinationDigits,'940');assert.equal(ocr.yape,true);
  receipt(s,customer,'data:image/png;base64,AA','receipt-ok',ocr);
  assert.equal(s.orders[o.id].receipt.alert,false);assert.equal(s.orders[o.id].paymentApproved,undefined);assert.equal(s.orders[o.id].delivery,undefined);
@@ -255,4 +255,29 @@ test('respuesta citada SI/NO solo aplica al comprobante exacto vigente enviado a
  completeOutbox(s,j,true);assert.equal(quotedProofDecision(s,'proof-123','sí'),'/aprobar '+o.id);assert.equal(quotedProofDecision(s,'proof-123','no'),'/rechazar '+o.id);
  assert.equal(quotedProofDecision(s,'proof-123','¿sí?'),null);
  admin(s,'/aprobar '+o.id);assert.equal(quotedProofDecision(s,'proof-123','sí'),null);
+});
+
+test('fecha anterior, futura o imposible en el OCR alerta y nunca confirma',()=>{
+ const now=new Date(),year=Number(new Intl.DateTimeFormat('en',{timeZone:'America/Lima',year:'numeric'}).format(now));
+ for(const [date,alert] of [['01 ene '+(year-1),/Fecha anterior/],['01 ene '+(year+1),/Fecha futura/],['31 feb '+year,/Fecha inválida/],['01 ene. '+(year-1),/Fecha anterior/]]){
+  const s=fresh(),o=checkout(s,f,1,'Yape');confirm(s,o.id);const ocr=parseReceiptOCR('Yapeaste a Coco Ricco\nS/ 12.00\nFecha: '+date+'\nOperación: 12345678\n***940');
+  receipt(s,customer,'data:image/png;base64,AA','date-proof',ocr);
+  assert.equal(s.orders[o.id].receipt.alert,true);assert.match(claimOutbox(s).text,alert);assert.equal(s.orders[o.id].delivery,undefined);
+ }
+});
+test('cancelar reserva antes de enviar descarta la captura incluida su escueta versión en cola y lease',()=>{
+ const s=fresh(),o=checkout(s,f,1,'Yape');confirm(s,o.id);receipt(s,customer,'data:image/png;base64,AA','claim-cancel',null);
+ const j=claimOutbox(s);assert.ok(j.media);admin(s,'/cancelar '+o.id);assert.equal(s.orders[o.id].state,'cancelled');assert.equal(setOutboxTransport(s,j,'late-id','test'),false);
+ const x=s.outbox.find(x=>x.id===j.id);assert.equal(x.media,undefined);assert.equal(x.failed,true);assert.notEqual(claimOutbox(s)?.proofOrder,o.id);
+});
+test('rechazar antes del envío retira los datos y exige un comprobante distinto',()=>{
+ const s=fresh(),o=checkout(s,f,1,'Yape');confirm(s,o.id);receipt(s,customer,'data:image/png;base64,AA','reject-queued',null);
+ admin(s,'/rechazar '+o.id);assert.equal(s.orders[o.id].state,'payment_pending');assert.equal(s.outbox.find(x=>x.proofOrder===o.id).media,undefined);
+ receipt(s,customer,'data:image/png;base64,BB','new',null);assert.equal(claimOutbox(s).proofHash,'new');
+});
+test('aviso sobre captura idéntica bloqueada no pide aprobar un pago inexistente',()=>{
+ const s=fresh(),a=checkout(s,f,1,'Yape');confirm(s,a.id);receipt(s,customer,'data:image/png;base64,AA','reuse-proof',null);
+ completeOutbox(s,claimOutbox(s),true);admin(s,'/rechazar '+a.id);admin(s,'/cancelar '+a.id);
+ const b=checkout(s,f,1,'Yape');confirm(s,b.id);receipt(s,customer,'data:image/png;base64,AA','reuse-proof',null);
+ const j=claimOutbox(s);assert.match(j.text,/no admite aprobación/);assert.doesNotMatch(j.text,/Responde \*SÍ\*/);assert.equal(s.orders[b.id].state,'payment_pending');
 });
