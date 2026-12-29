@@ -1,12 +1,12 @@
 import 'dotenv/config';
 import express from 'express';
 import crypto from 'node:crypto';
-import {spawn} from 'node:child_process';
+import {spawn,spawnSync} from 'node:child_process';
 import QRCode from 'qrcode';
 import pino from 'pino';
 import * as baileys from '@whiskeysockets/baileys';
 import {createStore} from './lib/store.mjs';
-import {action,receipt,command,expire,view,OFFICIAL,isAdminNumber,ordersForWeb,parseReceiptOCR,claimOutbox,completeOutbox,acknowledgeDelivery,setOutboxTransport} from './lib/domain.mjs';
+import {action,receipt,command,expire,view,OFFICIAL,isAdminNumber,ordersForWeb,parseReceiptOCR,quotedProofDecision,claimOutbox,completeOutbox,acknowledgeDelivery,setOutboxTransport} from './lib/domain.mjs';
 import {inboundNumber,directJid,verifiedRoute,resolveCourier,transportError,withTimeout} from './lib/whatsapp-delivery.mjs';
 import {interpretCustomer,customerTurn} from './lib/conversation.mjs';
 const store=await createStore(), app=express(), password=process.env.ADMIN_PASSWORD||'', key=process.env.SESSION_SECRET||'';
@@ -19,7 +19,9 @@ function auth(req){let a=String(req.headers.authorization||'').replace(/^Bearer 
 let attempts=new Map(), limits=new Map();function limit(map,k,max,ms){let x=map.get(k);if(!x||Date.now()-x.time>ms)x={time:Date.now(),n:0};map.set(k,x);return ++x.n<=max}
 setInterval(()=>{attempts.clear();limits.clear()},600000).unref();
 let socket,qr=null,ready=false,connection='Iniciando',reconnecting=false,reconnectTimer=null,shuttingDown=false;const normJid=j=>baileys.jidNormalizedUser(j||'');const phone=j=>normJid(j).split('@')[0];const jid=n=>String(n).includes('@')?String(n):String(n)+'@s.whatsapp.net';
-app.get('/health',(req,res)=>res.json({ok:true,whatsapp:ready}));
+const ocrCheck=spawnSync('tesseract',['--list-langs'],{encoding:'utf8',timeout:4000});
+const ocrLanguages=(ocrCheck.stdout||'').split(/\s+/);const ocrReady=ocrCheck.status===0&&ocrLanguages.includes('eng');
+app.get('/health',(req,res)=>res.json({ok:true,whatsapp:ready,ocr:ocrReady,ocrSpanish:ocrLanguages.includes('spa')}));
 app.get('/api/catalog',async(req,res)=>{try{res.json(await store.tx(s=>action(s,{action:'get'})))}catch(e){res.status(503).json({error:'Catálogo temporalmente no disponible'})}});
 app.post('/api/catalog',async(req,res)=>{try{const b=req.body||{};if(b.action==='login'){if(!limit(attempts,req.ip,10,600000))return res.status(429).json({error:'Espera antes de volver a intentar.'});if(!safeEq(b.password||'',password))return res.status(401).json({error:'Contraseña incorrecta'});return res.json({...await store.tx(s=>action(s,{action:'dashboard'},true)),token:token()})}const isAdmin=auth(req);if(b.action==='checkout'&&!limit(limits,req.ip,12,600000))return res.status(429).json({error:'Demasiadas solicitudes. Intenta en unos minutos.'});res.json(await store.tx(s=>action(s,b,isAdmin)));wakeOutbox()}catch(e){res.status(e.status||503).json({error:e.status?e.message:'Operación temporalmente no disponible'})}});
 app.get('/api/status',(req,res)=>{if(!auth(req))return res.status(401).json({error:'Acceso administrativo requerido'});res.json({status:connection,qrCode:qr,isReady:ready,connectedNumber:ready?phone(socket?.user?.id):null})});
@@ -34,7 +36,7 @@ async function vision(media){
   let raw='',done=false,timer;let child;
   function finish(result){if(done)return;done=true;clearTimeout(timer);resolve(result);}
   try{
-   child=spawn('tesseract',['stdin','stdout','-l','spa+eng','--psm','6'],{stdio:['pipe','pipe','ignore']});
+   child=spawn('tesseract',['stdin','stdout','-l',ocrLanguages.includes('spa')?'spa+eng':'eng','--psm','6'],{stdio:['pipe','pipe','ignore']});
    child.stdout.on('data',chunk=>{if(raw.length<12000)raw+=chunk.toString('utf8');});
    child.stdin.on('error',()=>{});child.on('error',()=>finish(null));
    child.on('close',code=>finish(code===0?parseReceiptOCR(raw):null));
@@ -45,9 +47,9 @@ async function vision(media){
 }
 const chains=new Map();
 function enqueue(k,fn){const old=chains.get(k)||Promise.resolve();let p=old.catch(()=>{}).then(fn).catch(e=>console.error('Error procesando mensaje:',e.message));chains.set(k,p);p.finally(()=>{if(chains.get(k)===p)chains.delete(k)})}
-async function inbound(msg){const remote=msg.key.remoteJid;if(!directJid(normJid(remote))||!msg.message)return;let m=msg.message.ephemeralMessage?.message||msg.message;let t=m.conversation||m.extendedTextMessage?.text||m.imageMessage?.caption||'';let ownJids=[socket.user?.id,socket.user?.lid,socket.authState?.creds?.me?.id,socket.authState?.creds?.me?.lid].filter(Boolean).map(normJid);let self=msg.key.fromMe&&[remote,msg.key.remoteJidAlt].filter(Boolean).map(normJid).some(x=>ownJids.includes(x));if(msg.key.fromMe&&!(self&&t.startsWith('/')))return;const sender=await inboundNumber(socket,msg.key,normJid);const state=await store.tx(s=>({settings:s.settings,courierRoute:s.courierRoute,context:s.chats[remote],products:view(s).catalog.products,paymentPending:Object.values(s.orders).some(o=>o.customer===remote&&o.state==='payment_pending'),seen:!!s.seen[msg.key.id]}));if(state.seen)return;let role=self||isAdminNumber(state,sender)?'owner':(sender&&sender===state.settings.courier||!sender&&state.courierRoute?.number===state.settings.courier&&state.courierRoute?.jid===normJid(remote))?'courier':'customer';if(role==='owner'&&!t.startsWith('/'))return;
+async function inbound(msg){const remote=msg.key.remoteJid;if(!directJid(normJid(remote))||!msg.message)return;let m=msg.message.ephemeralMessage?.message||msg.message;let t=m.conversation||m.extendedTextMessage?.text||m.imageMessage?.caption||'';let ownJids=[socket.user?.id,socket.user?.lid,socket.authState?.creds?.me?.id,socket.authState?.creds?.me?.lid].filter(Boolean).map(normJid);let self=msg.key.fromMe&&[remote,msg.key.remoteJidAlt].filter(Boolean).map(normJid).some(x=>ownJids.includes(x));const quotedId=m.extendedTextMessage?.contextInfo?.stanzaId;const decision=!!quotedId&&/^(?:s[ií]|no|apruebo|aprobar|rechazo|rechazar)$/i.test(t.trim());if(msg.key.fromMe&&!(self&&(t.startsWith('/')||decision)))return;const sender=await inboundNumber(socket,msg.key,normJid);const state=await store.tx(s=>({settings:s.settings,courierRoute:s.courierRoute,context:s.chats[remote],products:view(s).catalog.products,paymentPending:Object.values(s.orders).some(o=>o.customer===remote&&o.state==='payment_pending'),seen:!!s.seen[msg.key.id]}));if(state.seen)return;let role=self||isAdminNumber(state,sender)?'owner':(sender&&sender===state.settings.courier||!sender&&state.courierRoute?.number===state.settings.courier&&state.courierRoute?.jid===normJid(remote))?'courier':'customer';if(role==='owner'&&!t.startsWith('/')&&!decision)return;
 let media=null,hash=null,ocr=null,extracted=null;if(role==='customer'&&m.imageMessage){try{const bytes=await downloadMediaMessage(msg,'buffer',{}, {logger:pino({level:'silent'}),reuploadRequest:socket.updateMediaMessage});if(bytes.length>3*1024*1024)throw Error('Imagen demasiado grande');const mime=m.imageMessage.mimetype==='image/png'?'image/png':'image/jpeg';media='data:'+mime+';base64,'+bytes.toString('base64');hash=crypto.createHash('sha256').update(bytes).digest('hex');ocr=state.paymentPending?await vision(media):null}catch{await socket.sendMessage(remote,{text:'No pude leer la imagen. Reenvíala como una foto de menos de 3 MB.'});return}}else if(role==='customer'&&t)extracted=await interpretCustomer(t,state,{key:process.env.GROQ_API_KEY||'',model:process.env.GROQ_MODEL||'openai/gpt-oss-120b'});
-await store.tx(s=>{if(s.seen[msg.key.id])return;s.seen[msg.key.id]=Date.now();if(role==='courier'&&sender===s.settings.courier){const route=verifiedRoute(sender,remote,normJid);if(route)s.courierRoute={number:sender,jid:route};}for(const [k,v] of Object.entries(s.seen))if(v<Date.now()-7*86400000)delete s.seen[k];expire(s);if(role==='courier'){const label=m.imageMessage?'[Imagen]':m.audioMessage?'[Audio]':m.videoMessage?'[Video]':m.documentMessage?'[Documento]':m.locationMessage||m.liveLocationMessage?'[Ubicación]':m.stickerMessage?'[Sticker]':'';command(s,remote,t||label,'courier');}else if(role!=='customer'){let r=command(s,remote,t,role);if(r)s.outbox.push({id:crypto.randomUUID().replace(/-/g,'').slice(0,12).toUpperCase(),to:remote,text:r,created:Date.now(),attempts:0})}else if(media)receipt(s,remote,media,hash,ocr);else if(t)customerTurn(s,remote,t,{...(extracted||{}),contact:(/^51\d{9}$/.test(sender))?sender:undefined})});
+await store.tx(s=>{if(s.seen[msg.key.id])return;s.seen[msg.key.id]=Date.now();if(role==='courier'&&sender===s.settings.courier){const route=verifiedRoute(sender,remote,normJid);if(route)s.courierRoute={number:sender,jid:route};}for(const [k,v] of Object.entries(s.seen))if(v<Date.now()-7*86400000)delete s.seen[k];expire(s);if(role==='courier'){const label=m.imageMessage?'[Imagen]':m.audioMessage?'[Audio]':m.videoMessage?'[Video]':m.documentMessage?'[Documento]':m.locationMessage||m.liveLocationMessage?'[Ubicación]':m.stickerMessage?'[Sticker]':'';command(s,remote,t||label,'courier');}else if(role!=='customer'){const instruction=decision?quotedProofDecision(s,quotedId,t):t;let r=instruction?command(s,remote,instruction,role):null;if(r)s.outbox.push({id:crypto.randomUUID().replace(/-/g,'').slice(0,12).toUpperCase(),to:remote,text:r,created:Date.now(),attempts:0})}else if(media)receipt(s,remote,media,hash,ocr);else if(t)customerTurn(s,remote,t,{...(extracted||{}),contact:(/^51\d{9}$/.test(sender))?sender:undefined})});
  wakeOutbox();
 }
 // A failed Baileys message-retry request must not take the HTTP service offline.
@@ -152,7 +154,7 @@ setInterval(async()=>{
  if(maintaining||shuttingDown)return;maintaining=true;
  try{await store.tx(s=>{expire(s);const now=new Date();const day=new Intl.DateTimeFormat('en-CA',{timeZone:'America/Lima',year:'numeric',month:'2-digit',day:'2-digit'}).format(now);const hour=new Intl.DateTimeFormat('en-GB',{timeZone:'America/Lima',hour:'2-digit',minute:'2-digit',hourCycle:'h23'}).format(now);if(hour>=s.settings.reportTime&&s.lastReport!==day){s.lastReport=day;s.outbox.push({id:crypto.randomUUID().slice(0,12),to:s.settings.owner,text:command(s,s.settings.owner,'/reporte','owner'),created:Date.now(),attempts:0})}})}catch(e){console.error('Mantenimiento:',e.message)}finally{maintaining=false;wakeOutbox()}
 },3000).unref();
-const httpServer=app.listen(process.env.PORT||3005,'0.0.0.0',()=>console.log('Coco Ricco V2 · WhatsApp 7.3.1 · Yape, OCR privado y reparto manual'));
+const httpServer=app.listen(process.env.PORT||3005,'0.0.0.0',()=>console.log('Coco Ricco V2 · WhatsApp 7.3.1 · Yape configurable y aprobación contextual'));
 if(process.env.DISABLE_WHATSAPP!=='1')void connect();
 function shutdown(){
  if(shuttingDown)return;
