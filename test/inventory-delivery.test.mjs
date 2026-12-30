@@ -207,8 +207,8 @@ test('WhatsApp llega directamente a resumen Yape, no despacho sin aprobar',()=>{
  const r=customerTurn(s,customer,'Jr. prueba 123');assert.match(r,/Forma de pago: Yape/);assert.doesNotMatch(r,/Plin|Efectivo Contra Entrega/);
  assert.match(customerTurn(s,customer,'si'),/comprobante de pago/);const o=Object.values(s.orders)[0];assert.equal(o.payment,'Yape');assert.equal(o.state,'payment_pending');assert.equal(o.delivery,undefined);
 });
-test('OCR extrae monto, operación, destino y fecha sin asumir aprobación',()=>{
- const s=fresh(),o=checkout(s,f,1,'Yape');confirm(s,o.id);
+test('modo manual: OCR extrae monto, operación, destino y fecha sin asumir aprobación',()=>{
+ const s=fresh();admin(s,'/ocrauto no');const o=checkout(s,f,1,'Yape');confirm(s,o.id);
  const today=new Intl.DateTimeFormat('es-PE',{timeZone:'America/Lima',day:'2-digit',month:'2-digit',year:'numeric'}).format(new Date());const ocr=parseReceiptOCR('Yapeaste a COCO RICCO\nS/ 12.00\n'+today+'\nNro. de operación: 12345678\n***940');
  assert.equal(ocr.amount,12);assert.equal(ocr.operation,'12345678');assert.equal(ocr.destinationDigits,'940');assert.equal(ocr.yape,true);
  receipt(s,customer,'data:image/png;base64,AA','receipt-ok',ocr);
