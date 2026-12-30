@@ -55,11 +55,11 @@ INSTALACIÓN REAL — NO ACTUALICES LOS DOS REPOSITORIOS HASTA PREPARAR LA BASE 
 
 OPERACIÓN
 - Inventario: stock total y cantidad reservada; la disponibilidad se calcula de forma transaccional.
-- Las reservas vencen después de 30 min salvo comprobantes en revisión; el dueño debe aprobar o rechazar.
+- Las reservas vencen después de 30 min salvo comprobantes en revisión. Solo se procesa automáticamente la evidencia con todos los datos coincidentes, antes del vencimiento.
 - Pedido web: el servidor vuelve a validar productos, disponibilidad y precio y genera código. El cliente debe enviar el mensaje preparado por WhatsApp. Si no, la reserva expira.
 - Pedido por chat: flujo guiado con memoria persistente. Groq ayuda a identificar productos, pero stock, pagos y tarifas los decide el código.
 - La tarifa del reparto se cotiza antes de confirmar. El producto y el envío se muestran por separado.
-- Yape/Plin: la foto se reenvía al dueño; la lectura visual opcional NO verifica un abono. El dueño aprueba tras revisar su cuenta.
+- Yape: la captura se reenvía al dueño y, al enviarse correctamente, se acepta automáticamente si importe, titular completo, últimos dígitos, fecha y número de operación coinciden y no hay duplicados. El OCR NO verifica el abono real ni autentica la imagen. El dueño puede desactivar la automatización con /ocrauto no; /ocrauto si la activa. Las discrepancias se revisan manualmente. El cliente recibe la aprobación y un aviso separado cuando se envía efectivamente al repartidor.
 - Pausar IA para un cliente desde el panel o comando; reanudar cuando corresponda.
 - Estados definidos: pendiente de WhatsApp, cotización, aceptación de tarifa, pago, revisión, confirmado, preparación, camino, entregado, vencido/cancelado.
 - Comandos exactos del dueño: /admin, /stock, /stock ID CANTIDAD, /precio ID IMPORTE, /abrir, /cerrar, /auto, /pedidos, /tarifa ID MONTO, /aprobar ID, /rechazar ID, /repartidor NUMERO, /horario DIA HH:MM HH:MM (0=domingo), /pausar NUMERO, /reanudar NUMERO, /reporte.
